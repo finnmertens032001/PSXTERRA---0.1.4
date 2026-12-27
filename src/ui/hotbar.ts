@@ -5,8 +5,26 @@
 
 import { bayerThreshold } from '../style/dither';
 import { HOTBAR_SLOT_COUNT, HotbarState, type HotbarItemId } from '../world/hotbarState';
-import { makeStoneIconDataUrl, makeWoodIconDataUrl } from '../world/woodTextures';
-import { isWoodItemId, WOOD_ITEM_IDS, type WoodItemId } from '../world/woodTypes';
+import {
+  makeFloorIconDataUrl,
+  makePlankIconDataUrl,
+  makeStickIconDataUrl,
+  makeStoneIconDataUrl,
+  makeWoodIconDataUrl,
+} from '../world/woodTextures';
+import {
+  FLOOR_ITEM_IDS,
+  FLOOR_TO_WOOD_ID,
+  isFloorItemId,
+  isPlankItemId,
+  isWoodItemId,
+  PLANK_ITEM_IDS,
+  PLANK_TO_WOOD_ID,
+  WOOD_ITEM_IDS,
+  type FloorItemId,
+  type PlankItemId,
+  type WoodItemId,
+} from '../world/woodTypes';
 import { getCurrentUiTheme, type UiTheme } from './theme';
 
 export interface HotbarCallbacks {
@@ -207,8 +225,11 @@ export class HotbarUI {
   private readonly lastRenderedCount: number[] = [];
   private readonly labelEl: HTMLElement;
   private readonly torchIconUrl: string;
+  private readonly stickIconUrl: string;
   private readonly stoneIconUrl: string;
   private readonly woodIconUrls: Record<WoodItemId, string>;
+  private readonly plankIconUrls: Record<PlankItemId, string>;
+  private readonly floorIconUrls: Record<FloorItemId, string>;
   private normalBgUrl: string;
   private selectedBgUrl: string;
   private readonly cb: HotbarCallbacks;
@@ -222,12 +243,23 @@ export class HotbarUI {
     this.normalBgUrl = makeSlotBgDataUrl(false, theme);
     this.selectedBgUrl = makeSlotBgDataUrl(true, theme);
     this.torchIconUrl = makeTorchIconDataUrl();
+    this.stickIconUrl = makeStickIconDataUrl();
     this.stoneIconUrl = makeStoneIconDataUrl();
     const icons = {} as Record<WoodItemId, string>;
     for (const id of WOOD_ITEM_IDS) {
       icons[id] = makeWoodIconDataUrl(id);
     }
     this.woodIconUrls = icons;
+    const plankIcons = {} as Record<PlankItemId, string>;
+    for (const id of PLANK_ITEM_IDS) {
+      plankIcons[id] = makePlankIconDataUrl(PLANK_TO_WOOD_ID[id]);
+    }
+    this.plankIconUrls = plankIcons;
+    const floorIcons = {} as Record<FloorItemId, string>;
+    for (const id of FLOOR_ITEM_IDS) {
+      floorIcons[id] = makeFloorIconDataUrl(FLOOR_TO_WOOD_ID[id]);
+    }
+    this.floorIconUrls = floorIcons;
 
     this.root = document.createElement('div');
     this.root.className =
@@ -314,8 +346,11 @@ export class HotbarUI {
 
   getItemIconUrl(item: HotbarItemId | null): string | null {
     if (item === 'torch') return this.torchIconUrl;
+    if (item === 'stick') return this.stickIconUrl;
     if (item === 'stone') return this.stoneIconUrl;
     if (isWoodItemId(item)) return this.woodIconUrls[item];
+    if (isPlankItemId(item)) return this.plankIconUrls[item];
+    if (isFloorItemId(item)) return this.floorIconUrls[item];
     return null;
   }
 
@@ -367,18 +402,9 @@ export class HotbarUI {
       const btn = this.slotEls[i];
 
       if (itemChanged) {
-        if (slot.item === 'torch') {
-          icon.src = this.torchIconUrl;
-          icon.alt = 'Torch';
-          icon.classList.remove('hidden');
-          badge.classList.remove('hidden');
-        } else if (slot.item === 'stone') {
-          icon.src = this.stoneIconUrl;
-          icon.alt = 'Stone';
-          icon.classList.remove('hidden');
-          badge.classList.remove('hidden');
-        } else if (isWoodItemId(slot.item)) {
-          icon.src = this.woodIconUrls[slot.item];
+        const iconUrl = this.getItemIconUrl(slot.item);
+        if (slot.item !== null && iconUrl) {
+          icon.src = iconUrl;
           icon.alt = slot.label;
           icon.classList.remove('hidden');
           badge.classList.remove('hidden');

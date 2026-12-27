@@ -1,12 +1,25 @@
 /**
  * Pure crafting recipe catalog & transaction helpers.
- * Uses only real playable items (torch, any wood type, stone).
+ * Contains ONLY the user-specified recipes:
+ * - 1 Wood (any color) -> 5 matching Planks
+ * - 1 Plank (any color) -> 5 Sticks (single straight dowel stick model)
+ * - 3 Planks (any color) -> 1 matching Wooden Floor
  * ZERO Three.js or DOM imports so it is directly unit-testable.
  */
 
 import { MAX_ITEM_STACK, type HotbarItemId, type HotbarState } from './hotbarState';
+import {
+  FLOOR_ITEM_LABELS,
+  PLANK_ITEM_IDS,
+  PLANK_ITEM_LABELS,
+  PLANK_TO_FLOOR_ID,
+  WOOD_ITEM_IDS,
+  WOOD_ITEM_LABELS,
+  WOOD_TO_PLANK_ID,
+} from './woodTypes';
 
-export type IngredientKind = HotbarItemId | 'any_wood';
+export type IngredientKind = HotbarItemId | 'any_wood' | 'any_plank';
+export type RecipeCategory = 'plank' | 'stick' | 'floor';
 
 export interface CraftingIngredient {
   kind: IngredientKind;
@@ -16,50 +29,55 @@ export interface CraftingIngredient {
 
 export interface CraftingRecipe {
   id: string;
+  category: RecipeCategory;
   title: string;
-  subtitle: string;
   outputItem: HotbarItemId;
   outputCount: number;
   ingredients: ReadonlyArray<CraftingIngredient>;
 }
 
+const PLANK_RECIPES: CraftingRecipe[] = WOOD_ITEM_IDS.map((woodId) => {
+  const plankId = WOOD_TO_PLANK_ID[woodId];
+  return {
+    id: `craft_${plankId}`,
+    category: 'plank',
+    title: PLANK_ITEM_LABELS[plankId],
+    outputItem: plankId,
+    outputCount: 5,
+    ingredients: [{ kind: woodId, label: WOOD_ITEM_LABELS[woodId], count: 1 }],
+  };
+});
+
+const STICK_RECIPE: CraftingRecipe = {
+  id: 'craft_stick',
+  category: 'stick',
+  title: 'Stick',
+  outputItem: 'stick',
+  outputCount: 5,
+  ingredients: [{ kind: 'any_plank', label: 'Any Plank', count: 1 }],
+};
+
+const FLOOR_RECIPES: CraftingRecipe[] = PLANK_ITEM_IDS.map((plankId) => {
+  const floorId = PLANK_TO_FLOOR_ID[plankId];
+  return {
+    id: `craft_${floorId}`,
+    category: 'floor',
+    title: FLOOR_ITEM_LABELS[floorId],
+    outputItem: floorId,
+    outputCount: 1,
+    ingredients: [{ kind: plankId, label: PLANK_ITEM_LABELS[plankId], count: 3 }],
+  };
+});
+
 export const CRAFTING_RECIPES: ReadonlyArray<CraftingRecipe> = [
-  {
-    id: 'torch_bundle',
-    title: 'Torch',
-    subtitle: 'Efficient struck-stone torch for long night walks.',
-    outputItem: 'torch',
-    outputCount: 4,
-    ingredients: [
-      { kind: 'any_wood', label: 'Any Wood', count: 1 },
-      { kind: 'stone', label: 'Stone', count: 1 },
-    ],
-  },
-  {
-    id: 'torch_quick',
-    title: 'Camp Torch',
-    subtitle: 'Simple wood-only torch when stone is scarce.',
-    outputItem: 'torch',
-    outputCount: 2,
-    ingredients: [
-      { kind: 'any_wood', label: 'Any Wood', count: 3 },
-    ],
-  },
-  {
-    id: 'torch_pack',
-    title: 'Torch Pack',
-    subtitle: 'Batch craft sixteen torches for deep forest treks.',
-    outputItem: 'torch',
-    outputCount: 16,
-    ingredients: [
-      { kind: 'any_wood', label: 'Any Wood', count: 4 },
-      { kind: 'stone', label: 'Stone', count: 4 },
-    ],
-  },
+  ...PLANK_RECIPES,
+  STICK_RECIPE,
+  ...FLOOR_RECIPES,
 ];
 
 export function getIngredientHaveCount(state: HotbarState, ing: CraftingIngredient): number {
   if (ing.kind === 'any_wood') return state.getInventoryTotalWoodCount();
+  if (ing.kind === 'any_plank') return state.getInventoryTotalPlankCount();
   return state.getInventoryItemCount(ing.kind);
 }
 
@@ -130,6 +148,10 @@ export function craftRecipe(state: HotbarState, recipe: CraftingRecipe, times = 
     const need = ing.count * batches;
     if (ing.kind === 'any_wood') {
       const res = state.consumeInventoryAnyWood(need);
+      for (const i of res.touchedHotbar) touchedHotbarSet.add(i);
+      for (const i of res.touchedBag) touchedBagSet.add(i);
+    } else if (ing.kind === 'any_plank') {
+      const res = state.consumeInventoryAnyPlank(need);
       for (const i of res.touchedHotbar) touchedHotbarSet.add(i);
       for (const i of res.touchedBag) touchedBagSet.add(i);
     } else {

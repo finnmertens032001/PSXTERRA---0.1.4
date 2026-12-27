@@ -75,6 +75,128 @@ export const WOOD_ITEM_LABELS: Readonly<Record<WoodItemId, string>> = {
   wood_dead: 'Dry Wood',
 };
 
+export type PlankItemId =
+  | 'plank_pine'
+  | 'plank_oak'
+  | 'plank_birch'
+  | 'plank_grey'
+  | 'plank_palm'
+  | 'plank_savanna'
+  | 'plank_dead';
+
+export const PLANK_ITEM_IDS: ReadonlyArray<PlankItemId> = [
+  'plank_pine',
+  'plank_oak',
+  'plank_birch',
+  'plank_grey',
+  'plank_palm',
+  'plank_savanna',
+  'plank_dead',
+];
+
+export const PLANK_ITEM_LABELS: Readonly<Record<PlankItemId, string>> = {
+  plank_pine: 'Pine Plank',
+  plank_oak: 'Oak Plank',
+  plank_birch: 'Birch Plank',
+  plank_grey: 'Grey Plank',
+  plank_palm: 'Palm Plank',
+  plank_savanna: 'Tan Plank',
+  plank_dead: 'Dry Plank',
+};
+
+export type FloorItemId =
+  | 'floor_pine'
+  | 'floor_oak'
+  | 'floor_birch'
+  | 'floor_grey'
+  | 'floor_palm'
+  | 'floor_savanna'
+  | 'floor_dead';
+
+export const FLOOR_ITEM_IDS: ReadonlyArray<FloorItemId> = [
+  'floor_pine',
+  'floor_oak',
+  'floor_birch',
+  'floor_grey',
+  'floor_palm',
+  'floor_savanna',
+  'floor_dead',
+];
+
+export const FLOOR_ITEM_LABELS: Readonly<Record<FloorItemId, string>> = {
+  floor_pine: 'Pine Floor',
+  floor_oak: 'Oak Floor',
+  floor_birch: 'Birch Floor',
+  floor_grey: 'Grey Floor',
+  floor_palm: 'Palm Floor',
+  floor_savanna: 'Tan Floor',
+  floor_dead: 'Dry Floor',
+};
+
+export const WOOD_TO_PLANK_ID: Readonly<Record<WoodItemId, PlankItemId>> = {
+  wood_pine: 'plank_pine',
+  wood_oak: 'plank_oak',
+  wood_birch: 'plank_birch',
+  wood_grey: 'plank_grey',
+  wood_palm: 'plank_palm',
+  wood_savanna: 'plank_savanna',
+  wood_dead: 'plank_dead',
+};
+
+export const PLANK_TO_WOOD_ID: Readonly<Record<PlankItemId, WoodItemId>> = {
+  plank_pine: 'wood_pine',
+  plank_oak: 'wood_oak',
+  plank_birch: 'wood_birch',
+  plank_grey: 'wood_grey',
+  plank_palm: 'wood_palm',
+  plank_savanna: 'wood_savanna',
+  plank_dead: 'wood_dead',
+};
+
+export const PLANK_TO_FLOOR_ID: Readonly<Record<PlankItemId, FloorItemId>> = {
+  plank_pine: 'floor_pine',
+  plank_oak: 'floor_oak',
+  plank_birch: 'floor_birch',
+  plank_grey: 'floor_grey',
+  plank_palm: 'floor_palm',
+  plank_savanna: 'floor_savanna',
+  plank_dead: 'floor_dead',
+};
+
+export const FLOOR_TO_WOOD_ID: Readonly<Record<FloorItemId, WoodItemId>> = {
+  floor_pine: 'wood_pine',
+  floor_oak: 'wood_oak',
+  floor_birch: 'wood_birch',
+  floor_grey: 'wood_grey',
+  floor_palm: 'wood_palm',
+  floor_savanna: 'wood_savanna',
+  floor_dead: 'wood_dead',
+};
+
+export function isPlankItemId(value: unknown): value is PlankItemId {
+  return (
+    value === 'plank_pine' ||
+    value === 'plank_oak' ||
+    value === 'plank_birch' ||
+    value === 'plank_grey' ||
+    value === 'plank_palm' ||
+    value === 'plank_savanna' ||
+    value === 'plank_dead'
+  );
+}
+
+export function isFloorItemId(value: unknown): value is FloorItemId {
+  return (
+    value === 'floor_pine' ||
+    value === 'floor_oak' ||
+    value === 'floor_birch' ||
+    value === 'floor_grey' ||
+    value === 'floor_palm' ||
+    value === 'floor_savanna' ||
+    value === 'floor_dead'
+  );
+}
+
 export interface WoodVisualSpec {
   id: WoodItemId;
   label: string;

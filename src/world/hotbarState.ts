@@ -4,9 +4,19 @@
  * ZERO Three.js or DOM imports so it is directly unit-testable.
  */
 
-import { isWoodItemId, WOOD_ITEM_LABELS, type WoodItemId } from './woodTypes';
+import {
+  FLOOR_ITEM_LABELS,
+  isFloorItemId,
+  isPlankItemId,
+  isWoodItemId,
+  PLANK_ITEM_LABELS,
+  WOOD_ITEM_LABELS,
+  type FloorItemId,
+  type PlankItemId,
+  type WoodItemId,
+} from './woodTypes';
 
-export type HotbarItemId = 'torch' | WoodItemId | 'stone';
+export type HotbarItemId = 'torch' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone';
 
 export interface HotbarSlot {
   /** 0-based index (0..8), displayed as keys 1..9. */
@@ -38,14 +48,20 @@ export const DEFAULT_INITIAL_TORCHES = 16;
 const ITEM_LABELS: Readonly<Record<HotbarItemId, string>> = {
   torch: 'Torch',
   ...WOOD_ITEM_LABELS,
+  ...PLANK_ITEM_LABELS,
+  ...FLOOR_ITEM_LABELS,
+  stick: 'Stick',
   stone: 'Stone',
 };
 
 export function normalizeItemId(raw: unknown): HotbarItemId | null {
   if (raw === 'torch') return 'torch';
   if (raw === 'stone') return 'stone';
+  if (raw === 'stick') return 'stick';
   if (raw === 'wood') return 'wood_oak'; // legacy save migration
   if (isWoodItemId(raw)) return raw;
+  if (isPlankItemId(raw)) return raw;
+  if (isFloorItemId(raw)) return raw;
   return null;
 }
 
@@ -367,6 +383,80 @@ export class HotbarState {
     return { ok: true, touchedHotbar, touchedBag, consumed };
   }
 
+  /** Total count across all plank types combined (hotbar + backpack bag). */
+  getInventoryTotalPlankCount(): number {
+    let total = 0;
+    for (let i = 0; i < HOTBAR_SLOT_COUNT; i++) {
+      const s = this.slots[i];
+      if (isPlankItemId(s.item)) total += s.count ?? 0;
+    }
+    for (let i = 0; i < BAG_SLOT_COUNT; i++) {
+      const s = this.bagSlots[i];
+      if (isPlankItemId(s.item)) total += s.count ?? 0;
+    }
+    return total;
+  }
+
+  /** Total count across all wooden floor types combined (hotbar + backpack bag). */
+  getInventoryTotalFloorCount(): number {
+    let total = 0;
+    for (let i = 0; i < HOTBAR_SLOT_COUNT; i++) {
+      const s = this.slots[i];
+      if (isFloorItemId(s.item)) total += s.count ?? 0;
+    }
+    for (let i = 0; i < BAG_SLOT_COUNT; i++) {
+      const s = this.bagSlots[i];
+      if (isFloorItemId(s.item)) total += s.count ?? 0;
+    }
+    return total;
+  }
+
+  /** Consumes `amount` of any plank type across bag first, then hotbar. */
+  consumeInventoryAnyPlank(
+    amount: number,
+  ): { ok: boolean; touchedHotbar: number[]; touchedBag: number[] } {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { ok: true, touchedHotbar: [], touchedBag: [] };
+    }
+    const need = Math.floor(amount);
+    if (this.getInventoryTotalPlankCount() < need) {
+      return { ok: false, touchedHotbar: [], touchedBag: [] };
+    }
+    let remaining = need;
+    const touchedBag: number[] = [];
+    const touchedHotbar: number[] = [];
+
+    for (let i = BAG_SLOT_COUNT - 1; i >= 0 && remaining > 0; i--) {
+      const s = this.bagSlots[i];
+      if (!isPlankItemId(s.item) || (s.count ?? 0) <= 0) continue;
+      const take = Math.min(s.count ?? 0, remaining);
+      s.count = (s.count ?? 0) - take;
+      if (s.count <= 0) {
+        s.item = null;
+        s.label = '';
+        s.count = 0;
+      }
+      remaining -= take;
+      touchedBag.push(i);
+    }
+
+    for (let i = HOTBAR_SLOT_COUNT - 1; i >= 0 && remaining > 0; i--) {
+      const s = this.slots[i];
+      if (!isPlankItemId(s.item) || (s.count ?? 0) <= 0) continue;
+      const take = Math.min(s.count ?? 0, remaining);
+      s.count = (s.count ?? 0) - take;
+      if (s.count <= 0) {
+        s.item = null;
+        s.label = '';
+        s.count = 0;
+      }
+      remaining -= take;
+      touchedHotbar.push(i);
+    }
+
+    return { ok: true, touchedHotbar, touchedBag };
+  }
+
   /** Checks how many units of `item` can currently fit into hotbar (and optionally bag). */
   getAvailableRoom(item: HotbarItemId, maxStack = MAX_ITEM_STACK, includeBag = true): number {
     let room = 0;
@@ -584,12 +674,11 @@ export class HotbarState {
     return isWoodItemId(slot.item) && (slot.count ?? 0) > 0 ? slot.item : null;
   }
 
-  /** Returns the active non-torch hand item (wood type or stone) if selected and count > 0. */
-  getHeldHandItem(): WoodItemId | 'stone' | null {
+  /** Returns the active non-torch hand item (wood, plank, floor, stick, or stone) if selected and count > 0. */
+  getHeldHandItem(): WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | null {
     const slot = this.activeSlot;
-    if ((slot.count ?? 0) <= 0) return null;
-    if (slot.item === 'stone' || isWoodItemId(slot.item)) return slot.item;
-    return null;
+    if ((slot.count ?? 0) <= 0 || slot.item === null || slot.item === 'torch') return null;
+    return slot.item;
   }
 
   selectSlot(index: number): boolean {

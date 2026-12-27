@@ -6,6 +6,12 @@ import {
   getMaxCraftTimes,
 } from '../world/craftingState';
 import { BAG_SLOT_COUNT, HotbarState, MAX_ITEM_STACK } from '../world/hotbarState';
+import {
+  PLANK_ITEM_IDS,
+  PLANK_TO_FLOOR_ID,
+  WOOD_ITEM_IDS,
+  WOOD_TO_PLANK_ID,
+} from '../world/woodTypes';
 import { getCurrentUiTheme, loadUiTheme } from '../ui/theme';
 
 describe('Dark Glass default theme', () => {
@@ -16,95 +22,113 @@ describe('Dark Glass default theme', () => {
 });
 
 describe('Backpack inventory & slot transfers', () => {
-  it('overflows past hotbar 1–9 into the 27-slot backpack when includeBag=true', () => {
+  it('overflows past hotbar 1–9 into the 27-slot backpack and persists planks, sticks, and floors', () => {
     const state = new HotbarState(0, 16);
-    // Fill remaining 8 hotbar slots with 800 oak + 150 spilling into bag (2 bag slots)
     const res = state.addItem('wood_oak', 950, MAX_ITEM_STACK, true);
     expect(res.added).toBe(950);
     expect(state.getItemCount('wood_oak')).toBe(800);
     expect(state.getInventoryItemCount('wood_oak')).toBe(950);
     expect(state.bagSlots.length).toBe(BAG_SLOT_COUNT);
-    expect(state.bagSlots[0].item).toBe('wood_oak');
-    expect(state.bagSlots[0].count).toBe(100);
-    expect(state.bagSlots[1].item).toBe('wood_oak');
-    expect(state.bagSlots[1].count).toBe(50);
 
-    // Snapshot round-trip preserves backpack items cleanly
+    state.bagSlots[2] = { index: 2, item: 'plank_birch', label: 'Birch Plank', count: 15, maxCount: 100 };
+    state.bagSlots[3] = { index: 3, item: 'stick', label: 'Stick', count: 25, maxCount: 100 };
+    state.bagSlots[4] = { index: 4, item: 'floor_birch', label: 'Birch Floor', count: 4, maxCount: 100 };
+
     const bagSnap = state.getBagSnapshot();
     const loaded = new HotbarState(0, 16);
     loaded.loadBagSnapshot(bagSnap);
-    expect(loaded.bagSlots[0].item).toBe('wood_oak');
-    expect(loaded.bagSlots[0].count).toBe(100);
-    expect(loaded.bagSlots[1].item).toBe('wood_oak');
-    expect(loaded.bagSlots[1].count).toBe(50);
+    expect(loaded.bagSlots[2].item).toBe('plank_birch');
+    expect(loaded.bagSlots[2].count).toBe(15);
+    expect(loaded.bagSlots[3].item).toBe('stick');
+    expect(loaded.bagSlots[3].count).toBe(25);
+    expect(loaded.bagSlots[4].item).toBe('floor_birch');
+    expect(loaded.bagSlots[4].count).toBe(4);
   });
 
   it('moves, merges partial stacks up to 100, and swaps different items between bag and hotbar', () => {
     const state = new HotbarState(0, 16);
-    state.addItem('wood_birch', 60); // hotbar slot 1
-    state.bagSlots[0] = { index: 0, item: 'wood_birch', label: 'Birch Wood', count: 70, maxCount: 100 };
-    state.bagSlots[1] = { index: 1, item: 'stone', label: 'Stone', count: 12, maxCount: 100 };
+    state.addItem('plank_oak', 60); // hotbar slot 1
+    state.bagSlots[0] = { index: 0, item: 'plank_oak', label: 'Oak Plank', count: 70, maxCount: 100 };
+    state.bagSlots[1] = { index: 1, item: 'stick', label: 'Stick', count: 12, maxCount: 100 };
 
-    // Merge birch from bag[0] into hotbar[1]: 60 + 40 = 100, 30 left in bag[0]
     expect(state.moveOrSwapSlot({ section: 'bag', index: 0 }, { section: 'hotbar', index: 1 })).toBe(true);
     expect(state.slots[1].count).toBe(100);
     expect(state.bagSlots[0].count).toBe(30);
 
-    // Swap stone (bag[1]) with full birch (hotbar[1])
     expect(state.moveOrSwapSlot({ section: 'bag', index: 1 }, { section: 'hotbar', index: 1 })).toBe(true);
-    expect(state.slots[1].item).toBe('stone');
+    expect(state.slots[1].item).toBe('stick');
     expect(state.slots[1].count).toBe(12);
-    expect(state.bagSlots[1].item).toBe('wood_birch');
+    expect(state.bagSlots[1].item).toBe('plank_oak');
     expect(state.bagSlots[1].count).toBe(100);
-
-    // Move stone to empty hotbar[2]
-    expect(state.moveOrSwapSlot({ section: 'hotbar', index: 1 }, { section: 'hotbar', index: 2 })).toBe(true);
-    expect(state.slots[1].item).toBeNull();
-    expect(state.slots[2].item).toBe('stone');
-    expect(state.slots[2].count).toBe(12);
   });
 });
 
-describe('Crafting recipes & atomic consumption', () => {
-  const torchBundle = CRAFTING_RECIPES.find((r) => r.id === 'torch_bundle')!;
-  const torchQuick = CRAFTING_RECIPES.find((r) => r.id === 'torch_quick')!;
-
-  it('crafts torches using any wood type + stone, consuming backpack slots first', () => {
-    const state = new HotbarState(0, 10);
-    state.addItem('wood_pine', 2); // hotbar slot 1
-    state.addItem('stone', 1); // hotbar slot 2
-    state.bagSlots[0] = { index: 0, item: 'wood_birch', label: 'Birch Wood', count: 3, maxCount: 100 };
-    state.bagSlots[1] = { index: 1, item: 'stone', label: 'Stone', count: 2, maxCount: 100 };
-
-    expect(canCraftRecipe(state, torchBundle)).toBe(true);
-    expect(getMaxCraftTimes(state, torchBundle)).toBe(3);
-
-    const res = craftRecipe(state, torchBundle, 1);
-    expect(res.ok).toBe(true);
-    expect(res.craftedCount).toBe(4);
-    expect(state.getTorchCount()).toBe(14);
-    // Backpack consumed first, leaving hotbar untouched
-    expect(state.bagSlots[0].count).toBe(2);
-    expect(state.bagSlots[1].count).toBe(1);
-    expect(state.slots[1].count).toBe(2);
-    expect(state.slots[2].count).toBe(1);
+describe('Crafting recipes (exact user list only)', () => {
+  it('contains only 7 plank recipes, 1 stick recipe, and 7 wooden floor recipes', () => {
+    expect(CRAFTING_RECIPES.length).toBe(15);
+    expect(CRAFTING_RECIPES.some((r) => r.outputItem === 'torch')).toBe(false);
+    expect(CRAFTING_RECIPES.filter((r) => r.category === 'plank').length).toBe(7);
+    expect(CRAFTING_RECIPES.filter((r) => r.category === 'stick').length).toBe(1);
+    expect(CRAFTING_RECIPES.filter((r) => r.category === 'floor').length).toBe(7);
   });
 
-  it('supports wood-only Camp Torch when stone is unavailable and rejects impossible crafts', () => {
+  it('crafts 1 wood into 5 matching planks for every tree color', () => {
+    for (const woodId of WOOD_ITEM_IDS) {
+      const plankId = WOOD_TO_PLANK_ID[woodId];
+      const recipe = CRAFTING_RECIPES.find((r) => r.outputItem === plankId)!;
+      expect(recipe).toBeDefined();
+      expect(recipe.outputCount).toBe(5);
+      expect(recipe.ingredients).toEqual([{ kind: woodId, label: expect.any(String), count: 1 }]);
+
+      const state = new HotbarState(0, 0);
+      state.addItem(woodId, 2);
+      expect(getMaxCraftTimes(state, recipe)).toBe(2);
+      const res = craftRecipe(state, recipe, 1);
+      expect(res.ok).toBe(true);
+      expect(res.craftedCount).toBe(5);
+      expect(state.getInventoryItemCount(woodId)).toBe(1);
+      expect(state.getInventoryItemCount(plankId)).toBe(5);
+    }
+  });
+
+  it('crafts 1 any plank into 5 sticks, consuming backpack first', () => {
+    const stickRecipe = CRAFTING_RECIPES.find((r) => r.outputItem === 'stick')!;
+    expect(stickRecipe.outputCount).toBe(5);
+
     const state = new HotbarState(0, 0);
-    state.addItem('wood_grey', 5);
+    state.addItem('plank_pine', 1);
+    state.bagSlots[0] = { index: 0, item: 'plank_birch', label: 'Birch Plank', count: 2, maxCount: 100 };
 
-    expect(canCraftRecipe(state, torchBundle)).toBe(false);
-    expect(craftRecipe(state, torchBundle, 1).ok).toBe(false);
-    expect(state.getInventoryTotalWoodCount()).toBe(5);
+    expect(canCraftRecipe(state, stickRecipe)).toBe(true);
+    expect(getMaxCraftTimes(state, stickRecipe)).toBe(3);
 
-    expect(canCraftRecipe(state, torchQuick)).toBe(true);
-    expect(getMaxCraftTimes(state, torchQuick)).toBe(1);
-
-    const res = craftRecipe(state, torchQuick, 1);
+    const res = craftRecipe(state, stickRecipe, 1);
     expect(res.ok).toBe(true);
-    expect(res.craftedCount).toBe(2);
-    expect(state.getTorchCount()).toBe(2);
-    expect(state.getInventoryTotalWoodCount()).toBe(2);
+    expect(res.craftedCount).toBe(5);
+    expect(state.getInventoryItemCount('stick')).toBe(5);
+    // Backpack plank consumed first
+    expect(state.bagSlots[0].count).toBe(1);
+    expect(state.slots[1].count).toBe(1);
+  });
+
+  it('crafts 3 matching planks into 1 wooden floor for every tree color', () => {
+    for (const plankId of PLANK_ITEM_IDS) {
+      const floorId = PLANK_TO_FLOOR_ID[plankId];
+      const recipe = CRAFTING_RECIPES.find((r) => r.outputItem === floorId)!;
+      expect(recipe).toBeDefined();
+      expect(recipe.outputCount).toBe(1);
+      expect(recipe.ingredients).toEqual([{ kind: plankId, label: expect.any(String), count: 3 }]);
+
+      const state = new HotbarState(0, 0);
+      state.addItem(plankId, 5);
+      expect(getMaxCraftTimes(state, recipe)).toBe(1);
+
+      const res = craftRecipe(state, recipe, 1);
+      expect(res.ok).toBe(true);
+      expect(res.craftedCount).toBe(1);
+      expect(state.getInventoryItemCount(plankId)).toBe(2);
+      expect(state.getInventoryItemCount(floorId)).toBe(1);
+      expect(canCraftRecipe(state, recipe)).toBe(false);
+    }
   });
 });

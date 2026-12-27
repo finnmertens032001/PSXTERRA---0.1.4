@@ -2,6 +2,7 @@
  * Combined Inventory & Crafting glass window toggled with [E].
  * Matches the existing Aqua / Technozen / Dark Glass (`aq-*`) UI theme and
  * reuses the exact dithered glass slot tiles & pixelated PS1 item icons.
+ * Recipes: 1 Wood -> 5 Planks, 1 Any Plank -> 5 Sticks, 3 Planks -> 1 Wooden Floor (every tree color).
  */
 
 import {
@@ -11,6 +12,7 @@ import {
   getMaxCraftTimes,
   type CraftingIngredient,
   type CraftingRecipe,
+  type RecipeCategory,
 } from '../world/craftingState';
 import {
   BAG_SLOT_COUNT,
@@ -29,6 +31,8 @@ export interface InventoryPanelCallbacks {
   onInventoryMutated?: (touchedHotbar: number[]) => void;
   onCraftSuccess?: (recipe: CraftingRecipe, craftedCount: number) => void;
 }
+
+type RecipeFilter = 'all' | RecipeCategory;
 
 interface SlotDomRef {
   loc: SlotLocation;
@@ -57,9 +61,11 @@ export class InventoryPanel {
   private readonly bagSlotRefs: SlotDomRef[] = [];
   private readonly hotbarSlotRefs: SlotDomRef[] = [];
   private readonly recipeRefs: RecipeDomRef[] = [];
+  private readonly filterBtns = new Map<RecipeFilter, HTMLButtonElement>();
   private readonly woodTotalEl: HTMLSpanElement;
-  private readonly stoneTotalEl: HTMLSpanElement;
-  private readonly torchTotalEl: HTMLSpanElement;
+  private readonly plankTotalEl: HTMLSpanElement;
+  private readonly stickTotalEl: HTMLSpanElement;
+  private readonly floorTotalEl: HTMLSpanElement;
   private readonly inspectLabelEl: HTMLSpanElement;
   private readonly inspectHintEl: HTMLSpanElement;
   private readonly statusEl: HTMLElement;
@@ -69,6 +75,7 @@ export class InventoryPanel {
   private normalBgUrl: string;
   private selectedBgUrl: string;
   private open = false;
+  private activeFilter: RecipeFilter = 'all';
   private pickedLoc: SlotLocation | null = null;
   private hoveredLoc: SlotLocation | null = null;
 
@@ -96,7 +103,7 @@ export class InventoryPanel {
     this.panel = document.createElement('div');
     this.panel.id = 'inventory-crafting-panel';
     this.panel.className =
-      'aq-window aq-enter flex max-h-[calc(100dvh-28px)] w-[min(780px,calc(100vw-24px))] flex-col text-[11px]';
+      'aq-window aq-enter flex max-h-[calc(100dvh-28px)] w-[min(820px,calc(100vw-24px))] flex-col text-[11px]';
     this.panel.setAttribute('role', 'dialog');
     this.panel.setAttribute('aria-modal', 'true');
     this.panel.setAttribute('aria-label', 'Inventory and Crafting');
@@ -114,7 +121,6 @@ export class InventoryPanel {
     });
     this.panel.addEventListener('keyup', stop);
 
-    // Centered glossy glass title bar
     this.panel.appendChild(
       createAqTitleBar({
         title: 'Inventory & Crafting [E]',
@@ -124,31 +130,30 @@ export class InventoryPanel {
       }),
     );
 
-    // Main split body: Inventory (left) + Crafting (right)
     const body = document.createElement('div');
     body.className =
-      'aq-scroll grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-x-hidden overflow-y-auto p-3 md:grid-cols-[minmax(0,1fr)_272px]';
+      'grid min-h-0 flex-1 grid-cols-1 gap-2.5 overflow-x-hidden overflow-y-auto p-3 md:grid-cols-[minmax(0,1fr)_316px] md:overflow-hidden';
 
     // ---------------- Left Column: Inventory ----------------
     const invCol = document.createElement('div');
     invCol.className = 'aq-well flex min-w-0 flex-col gap-2.5 p-2.5';
 
     const invHead = document.createElement('div');
-    invHead.className = 'flex flex-wrap items-center justify-between gap-2 border-b aq-divider pb-1.5';
+    invHead.className = 'flex flex-wrap items-center justify-between gap-1.5 border-b aq-divider pb-1.5';
     const invTitle = document.createElement('span');
     invTitle.className = 'aq-section-label';
     invTitle.textContent = 'Backpack';
     const invSummary = document.createElement('div');
-    invSummary.className = 'flex items-center gap-1.5';
+    invSummary.className = 'flex flex-wrap items-center gap-1';
 
-    this.woodTotalEl = this.createResourcePill('wood_oak', '0');
-    this.stoneTotalEl = this.createResourcePill('stone', '0');
-    this.torchTotalEl = this.createResourcePill('torch', '0');
-    invSummary.append(this.woodTotalEl, this.stoneTotalEl, this.torchTotalEl);
+    this.woodTotalEl = this.createResourcePill('wood_oak', '0', 'Wood');
+    this.plankTotalEl = this.createResourcePill('plank_oak', '0', 'Planks');
+    this.stickTotalEl = this.createResourcePill('stick', '0', 'Sticks');
+    this.floorTotalEl = this.createResourcePill('floor_oak', '0', 'Floors');
+    invSummary.append(this.woodTotalEl, this.plankTotalEl, this.stickTotalEl, this.floorTotalEl);
     invHead.append(invTitle, invSummary);
     invCol.appendChild(invHead);
 
-    // 27-slot backpack grid (3 × 9)
     const bagGrid = document.createElement('div');
     bagGrid.className = 'grid grid-cols-9 gap-[3px] sm:gap-1';
     for (let i = 0; i < BAG_SLOT_COUNT; i++) {
@@ -158,7 +163,6 @@ export class InventoryPanel {
     }
     invCol.appendChild(bagGrid);
 
-    // Divider + Hotbar row (1–9)
     const hbWrap = document.createElement('div');
     hbWrap.className = 'flex flex-col gap-1.5 border-t aq-divider pt-2';
 
@@ -183,13 +187,12 @@ export class InventoryPanel {
     hbWrap.appendChild(hbGrid);
     invCol.appendChild(hbWrap);
 
-    // Compact selected/hovered item readout bar
     const inspectBar = document.createElement('div');
     inspectBar.className =
-      'aq-card flex min-h-[28px] items-center justify-between gap-2 px-2.5 py-1 text-[10px]';
+      'aq-card mt-auto flex min-h-[28px] items-center justify-between gap-2 px-2.5 py-1 text-[10px]';
     this.inspectLabelEl = document.createElement('span');
     this.inspectLabelEl.className = 'aq-ink-strong truncate font-semibold';
-    this.inspectLabelEl.textContent = 'Empty';
+    this.inspectLabelEl.textContent = 'Select an item';
     this.inspectHintEl = document.createElement('span');
     this.inspectHintEl.className = 'aq-ink-muted shrink-0 text-[9.5px]';
     this.inspectHintEl.textContent = 'Click slot to move / swap';
@@ -198,18 +201,39 @@ export class InventoryPanel {
 
     // ---------------- Right Column: Crafting ----------------
     const craftCol = document.createElement('div');
-    craftCol.className = 'aq-well flex min-w-0 flex-col gap-2 p-2.5';
+    craftCol.className = 'aq-well flex min-h-0 min-w-0 flex-col gap-2 p-2.5 md:max-h-[420px]';
 
     const craftHead = document.createElement('div');
     craftHead.className = 'flex items-center justify-between border-b aq-divider pb-1.5';
     const craftTitle = document.createElement('span');
     craftTitle.className = 'aq-section-label';
     craftTitle.textContent = 'Crafting';
-    craftHead.append(craftTitle, createAqBadge(`${CRAFTING_RECIPES.length} RECIPES`, 'info'));
+    craftHead.append(craftTitle, createAqBadge(`${CRAFTING_RECIPES.length}`, 'info'));
     craftCol.appendChild(craftHead);
 
+    // Compact category filter row
+    const filterRow = document.createElement('div');
+    filterRow.className = 'grid grid-cols-4 gap-1';
+    const filters: ReadonlyArray<{ id: RecipeFilter; label: string }> = [
+      { id: 'all', label: 'All' },
+      { id: 'plank', label: 'Planks' },
+      { id: 'stick', label: 'Sticks' },
+      { id: 'floor', label: 'Floors' },
+    ];
+    for (const f of filters) {
+      const btn = createAqButton(f.label, {
+        variant: f.id === 'all' ? 'active' : 'silver',
+        size: 'xs',
+        extraClass: 'justify-center px-1',
+        onClick: () => this.setFilter(f.id),
+      });
+      this.filterBtns.set(f.id, btn);
+      filterRow.appendChild(btn);
+    }
+    craftCol.appendChild(filterRow);
+
     const recipeList = document.createElement('div');
-    recipeList.className = 'flex flex-col gap-2';
+    recipeList.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-1.5 overflow-x-hidden overflow-y-auto pr-0.5';
 
     for (const recipe of CRAFTING_RECIPES) {
       const ref = this.createRecipeCard(recipe);
@@ -218,15 +242,9 @@ export class InventoryPanel {
     }
     craftCol.appendChild(recipeList);
 
-    const craftNote = document.createElement('div');
-    craftNote.className = 'aq-ink-subtle mt-auto pt-1 text-[9.5px] leading-snug';
-    craftNote.textContent = 'Any wood type works for crafting torches. Backpack materials are used first.';
-    craftCol.appendChild(craftNote);
-
     body.append(invCol, craftCol);
     this.panel.appendChild(body);
 
-    // Footer status bar
     this.statusEl = document.createElement('div');
     this.statusEl.className =
       'aq-pane-tint aq-ink-muted flex items-center justify-between border-t aq-divider px-3 py-1.5 text-[10px]';
@@ -256,8 +274,21 @@ export class InventoryPanel {
     this.syncVisuals();
   }
 
-  private createResourcePill(iconItem: HotbarItemId, initial: string): HTMLSpanElement {
+  private setFilter(filter: RecipeFilter): void {
+    this.activeFilter = filter;
+    for (const [id, btn] of this.filterBtns.entries()) {
+      setAqButtonVariant(btn, id === filter ? 'active' : 'silver');
+    }
+    for (const r of this.recipeRefs) {
+      const show = filter === 'all' || r.recipe.category === filter;
+      r.card.classList.toggle('hidden', !show);
+      r.card.classList.toggle('flex', show);
+    }
+  }
+
+  private createResourcePill(iconItem: HotbarItemId, initial: string, title: string): HTMLSpanElement {
     const pill = document.createElement('span');
+    pill.title = title;
     pill.className = 'aq-readout inline-flex items-center gap-1 px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums';
     const img = document.createElement('img');
     img.alt = '';
@@ -294,7 +325,7 @@ export class InventoryPanel {
     const icon = document.createElement('img');
     icon.alt = '';
     icon.draggable = false;
-    icon.className = 'pointer-events-none hidden h-[72%] w-[72%] object-contain';
+    icon.className = 'pointer-events-none hidden h-[74%] w-[74%] object-contain';
     icon.style.imageRendering = 'pixelated';
     btn.appendChild(icon);
 
@@ -321,15 +352,11 @@ export class InventoryPanel {
 
   private createRecipeCard(recipe: CraftingRecipe): RecipeDomRef {
     const card = document.createElement('div');
-    card.className = 'aq-card flex flex-col gap-2 p-2';
-
-    // Top row: output icon + title + batch badge
-    const top = document.createElement('div');
-    top.className = 'flex items-center gap-2';
+    card.className = 'aq-card flex items-center gap-2 px-2 py-1.5';
 
     const outBox = document.createElement('div');
     outBox.className =
-      'aq-viewport-frame flex h-9 w-9 shrink-0 items-center justify-center rounded-[5px] p-1';
+      'aq-viewport-frame flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] p-0.5';
     const outImg = document.createElement('img');
     outImg.alt = recipe.title;
     outImg.draggable = false;
@@ -339,73 +366,62 @@ export class InventoryPanel {
     outBox.appendChild(outImg);
 
     const info = document.createElement('div');
-    info.className = 'flex min-w-0 flex-1 flex-col';
+    info.className = 'flex min-w-0 flex-1 flex-col gap-0.5';
     const titleRow = document.createElement('div');
-    titleRow.className = 'flex items-center gap-1.5';
+    titleRow.className = 'flex items-center gap-1';
     const titleEl = document.createElement('span');
-    titleEl.className = 'aq-ink-strong truncate font-bold';
+    titleEl.className = 'aq-ink-strong truncate text-[10.5px] font-bold';
     titleEl.textContent = recipe.title;
     const qtyBadge = createAqBadge(`×${recipe.outputCount}`, 'ok');
     titleRow.append(titleEl, qtyBadge);
-    const subEl = document.createElement('span');
-    subEl.className = 'aq-ink-muted text-[9.5px] leading-tight';
-    subEl.textContent = recipe.subtitle;
-    info.append(titleRow, subEl);
-    top.append(outBox, info);
-    card.appendChild(top);
 
-    // Ingredients list
     const ingWrap = document.createElement('div');
-    ingWrap.className = 'flex flex-col gap-1 border-t aq-divider pt-1.5';
+    ingWrap.className = 'flex flex-wrap items-center gap-x-2 gap-y-0.5';
     const ingRefs: Array<{ ing: CraftingIngredient; haveEl: HTMLSpanElement }> = [];
 
     for (const ing of recipe.ingredients) {
       const row = document.createElement('div');
-      row.className = 'flex items-center justify-between gap-2 text-[10px]';
-      const left = document.createElement('div');
-      left.className = 'flex min-w-0 items-center gap-1.5';
-      const iconItem: HotbarItemId = ing.kind === 'any_wood' ? 'wood_oak' : ing.kind;
+      row.className = 'flex min-w-0 items-center gap-1 text-[9.5px]';
+      const iconItem: HotbarItemId =
+        ing.kind === 'any_wood' ? 'wood_oak' : ing.kind === 'any_plank' ? 'plank_oak' : ing.kind;
       const img = document.createElement('img');
       img.alt = '';
       img.draggable = false;
       img.src = this.cb.getItemIconUrl(iconItem) ?? '';
-      img.className = 'h-4 w-4 shrink-0';
+      img.className = 'h-3.5 w-3.5 shrink-0';
       img.style.imageRendering = 'pixelated';
       const nameEl = document.createElement('span');
-      nameEl.className = 'aq-ink truncate';
+      nameEl.className = 'aq-ink-muted truncate';
       nameEl.textContent = ing.label;
-      left.append(img, nameEl);
-
       const haveEl = document.createElement('span');
-      haveEl.className = 'aq-readout shrink-0 font-mono text-[9.5px] font-bold tabular-nums';
-      haveEl.textContent = `0 / ${ing.count}`;
-      row.append(left, haveEl);
+      haveEl.className = 'aq-readout shrink-0 font-mono text-[9px] font-bold tabular-nums';
+      haveEl.textContent = `0/${ing.count}`;
+      row.append(img, haveEl, nameEl);
       ingWrap.appendChild(row);
       ingRefs.push({ ing, haveEl });
     }
-    card.appendChild(ingWrap);
+    info.append(titleRow, ingWrap);
 
-    // Craft / Max buttons
     const actions = document.createElement('div');
-    actions.className = 'flex items-center gap-1.5';
+    actions.className = 'flex shrink-0 items-center gap-1';
     const craftBtn = createAqButton('Craft', {
       variant: 'aqua',
       size: 'xs',
-      extraClass: 'flex-1 justify-center',
+      extraClass: 'px-2',
       onClick: () => this.tryCraft(recipe, 1),
     });
     const maxBtn = createAqButton('Max', {
       variant: 'silver',
       size: 'xs',
-      extraClass: 'shrink-0 px-2.5',
+      extraClass: 'hidden px-1.5',
       onClick: () => {
         const times = getMaxCraftTimes(this.state, recipe);
         if (times > 0) this.tryCraft(recipe, times);
       },
     });
     actions.append(craftBtn, maxBtn);
-    card.appendChild(actions);
 
+    card.append(outBox, info, actions);
     return { recipe, card, ingRefs, craftBtn, maxBtn };
   }
 
@@ -556,41 +572,44 @@ export class InventoryPanel {
     for (const ref of this.bagSlotRefs) renderSlot(ref);
     for (const ref of this.hotbarSlotRefs) renderSlot(ref);
 
-    // Resource summary counters
     const setPillCount = (pill: HTMLSpanElement, val: number) => {
       const numEl = pill.querySelector<HTMLSpanElement>('[data-count]');
       if (numEl) numEl.textContent = String(val);
     };
     setPillCount(this.woodTotalEl, this.state.getInventoryTotalWoodCount());
-    setPillCount(this.stoneTotalEl, this.state.getInventoryItemCount('stone'));
-    setPillCount(this.torchTotalEl, this.state.getInventoryItemCount('torch'));
+    setPillCount(this.plankTotalEl, this.state.getInventoryTotalPlankCount());
+    setPillCount(this.stickTotalEl, this.state.getInventoryItemCount('stick'));
+    setPillCount(this.floorTotalEl, this.state.getInventoryTotalFloorCount());
 
-    // Recipe cards live availability
     for (const r of this.recipeRefs) {
+      const show = this.activeFilter === 'all' || r.recipe.category === this.activeFilter;
+      r.card.classList.toggle('hidden', !show);
+      r.card.classList.toggle('flex', show);
+
       let allMet = true;
       for (const ir of r.ingRefs) {
         const have = getIngredientHaveCount(this.state, ir.ing);
         const ok = have >= ir.ing.count;
         if (!ok) allMet = false;
-        ir.haveEl.textContent = `${have} / ${ir.ing.count}`;
+        ir.haveEl.textContent = `${have}/${ir.ing.count}`;
         ir.haveEl.className = ok
-          ? 'aq-readout aq-ink-ok shrink-0 font-mono text-[9.5px] font-bold tabular-nums'
-          : 'aq-readout aq-ink-err shrink-0 font-mono text-[9.5px] font-bold tabular-nums';
+          ? 'aq-readout aq-ink-ok shrink-0 font-mono text-[9px] font-bold tabular-nums'
+          : 'aq-readout aq-ink-err shrink-0 font-mono text-[9px] font-bold tabular-nums';
       }
 
       const maxTimes = getMaxCraftTimes(this.state, r.recipe);
       const canCraftOne = allMet && maxTimes >= 1;
       r.craftBtn.disabled = !canCraftOne;
-      r.craftBtn.style.opacity = canCraftOne ? '1' : '0.48';
+      r.craftBtn.style.opacity = canCraftOne ? '1' : '0.45';
       r.craftBtn.style.cursor = canCraftOne ? 'pointer' : 'not-allowed';
       setAqButtonVariant(r.craftBtn, canCraftOne ? 'aqua' : 'silver');
 
-      r.maxBtn.disabled = maxTimes < 2;
-      r.maxBtn.style.opacity = maxTimes >= 2 ? '1' : '0.42';
-      r.maxBtn.style.cursor = maxTimes >= 2 ? 'pointer' : 'not-allowed';
+      const showMax = maxTimes >= 2;
+      r.maxBtn.classList.toggle('hidden', !showMax);
+      r.maxBtn.disabled = !showMax;
       const maxSpan = r.maxBtn.querySelector('span');
-      if (maxSpan) {
-        maxSpan.textContent = maxTimes >= 2 ? `×${maxTimes * r.recipe.outputCount}` : 'Max';
+      if (maxSpan && showMax) {
+        maxSpan.textContent = `×${maxTimes * r.recipe.outputCount}`;
       }
     }
 

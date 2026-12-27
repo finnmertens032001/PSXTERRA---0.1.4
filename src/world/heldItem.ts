@@ -10,9 +10,17 @@
 import * as THREE from 'three';
 import { clamp } from '../core/math';
 import type { WoodTextureLibrary } from './woodTextures';
-import type { WoodItemId } from './woodTypes';
+import {
+  FLOOR_TO_WOOD_ID,
+  isFloorItemId,
+  isPlankItemId,
+  PLANK_TO_WOOD_ID,
+  type FloorItemId,
+  type PlankItemId,
+  type WoodItemId,
+} from './woodTypes';
 
-export type HeldHandItemId = WoodItemId | 'stone';
+export type HeldHandItemId = WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone';
 
 export interface HeldItemUpdateContext {
   item: HeldHandItemId | null;
@@ -23,7 +31,7 @@ export interface HeldItemUpdateContext {
   yawVel: number;
   pitchVel: number;
   underwater: boolean;
-  /** Ambient daylight brightness multiplier [0.18..1.15] so the held log matches the world mood. */
+  /** Ambient daylight brightness multiplier [0.18..1.15] so the held item matches the world mood. */
   lightLevel?: number;
 }
 
@@ -33,6 +41,9 @@ export class HeldItemSystem {
   private readonly pivot = new THREE.Group();
   private readonly body = new THREE.Group();
   private readonly logMesh: THREE.Mesh;
+  private readonly plankMesh: THREE.Mesh;
+  private readonly floorMesh: THREE.Mesh;
+  private readonly stickMesh: THREE.Mesh;
   private readonly stoneMesh: THREE.Mesh;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
@@ -55,15 +66,29 @@ export class HeldItemSystem {
     this.viewScene.add(this.hemiLight, this.keyLight);
 
     this.logMesh = new THREE.Mesh(woodLib.logGeo, woodLib.entries.wood_oak.materials);
-    // Scaled comfortably like a carried firewood chunk in classic PS1 first-person view
     this.logMesh.scale.set(0.84, 0.84, 0.84);
-    // Faceted PS1 cobble stone held in hand
+
+    this.plankMesh = new THREE.Mesh(woodLib.plankGeo, woodLib.entries.wood_oak.plankMat);
+    this.plankMesh.scale.set(0.92, 0.92, 0.92);
+    this.plankMesh.rotation.set(0.18, 0.12, 0.1);
+    this.plankMesh.visible = false;
+
+    this.floorMesh = new THREE.Mesh(woodLib.floorGeo, woodLib.entries.wood_oak.floorMaterials);
+    this.floorMesh.scale.set(0.76, 0.76, 0.76);
+    this.floorMesh.rotation.set(0.45, 0.1, 0.12);
+    this.floorMesh.visible = false;
+
+    this.stickMesh = new THREE.Mesh(woodLib.stickGeo, woodLib.stickMaterials);
+    this.stickMesh.scale.set(0.92, 0.92, 0.92);
+    this.stickMesh.rotation.set(-0.22, 0.0, -0.35);
+    this.stickMesh.visible = false;
+
     this.stoneMesh = new THREE.Mesh(woodLib.stoneGeo, woodLib.stoneMat);
     this.stoneMesh.scale.set(0.92, 0.92, 0.92);
     this.stoneMesh.visible = false;
-    // Angled cleanly so both bark/end-cap or mottled stone facets read clearly
+
     this.body.rotation.set(0.32, 0.88, -0.24);
-    this.body.add(this.logMesh, this.stoneMesh);
+    this.body.add(this.logMesh, this.plankMesh, this.floorMesh, this.stickMesh, this.stoneMesh);
     this.pivot.add(this.body);
     this.pivot.visible = false;
     this.viewScene.add(this.pivot);
@@ -82,16 +107,28 @@ export class HeldItemSystem {
     const dt = Math.min(0.1, Math.max(0, ctx.dt));
     const targetItem = ctx.underwater ? null : ctx.item;
 
-    // Swap mesh/material immediately when switching between wood types and stone
+    // Swap mesh/material immediately when switching between held items
     if (targetItem && targetItem !== this.displayItem) {
       this.displayItem = targetItem;
+      this.logMesh.visible = false;
+      this.plankMesh.visible = false;
+      this.floorMesh.visible = false;
+      this.stickMesh.visible = false;
+      this.stoneMesh.visible = false;
+
       if (targetItem === 'stone') {
-        this.logMesh.visible = false;
         this.stoneMesh.visible = true;
+      } else if (targetItem === 'stick') {
+        this.stickMesh.visible = true;
+      } else if (isPlankItemId(targetItem)) {
+        this.plankMesh.material = this.woodLib.entries[PLANK_TO_WOOD_ID[targetItem]].plankMat;
+        this.plankMesh.visible = true;
+      } else if (isFloorItemId(targetItem)) {
+        this.floorMesh.material = this.woodLib.entries[FLOOR_TO_WOOD_ID[targetItem]].floorMaterials;
+        this.floorMesh.visible = true;
       } else {
-        this.stoneMesh.visible = false;
-        this.logMesh.visible = true;
         this.logMesh.material = this.woodLib.entries[targetItem].materials;
+        this.logMesh.visible = true;
       }
       if (this.activeItem !== null) {
         // Quick re-equip bounce when changing item slot
