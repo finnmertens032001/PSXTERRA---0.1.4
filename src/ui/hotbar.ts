@@ -4,7 +4,9 @@
  */
 
 import { bayerThreshold } from '../style/dither';
-import { HOTBAR_SLOT_COUNT, HotbarState } from '../world/hotbarState';
+import { HOTBAR_SLOT_COUNT, HotbarState, type HotbarItemId } from '../world/hotbarState';
+import { makeStoneIconDataUrl, makeWoodIconDataUrl } from '../world/woodTextures';
+import { isWoodItemId, WOOD_ITEM_IDS, type WoodItemId } from '../world/woodTypes';
 import { getCurrentUiTheme, type UiTheme } from './theme';
 
 export interface HotbarCallbacks {
@@ -51,7 +53,7 @@ const SLOT_PALETTES: Record<UiTheme, SlotPalette> = {
   },
 };
 
-function makeSlotBgDataUrl(selected: boolean, theme: UiTheme): string {
+export function makeSlotBgDataUrl(selected: boolean, theme: UiTheme): string {
   const pal = SLOT_PALETTES[theme];
   const s = 32;
   const c = document.createElement('canvas');
@@ -127,7 +129,7 @@ function makeSlotBgDataUrl(selected: boolean, theme: UiTheme): string {
   return c.toDataURL('image/png');
 }
 
-function makeTorchIconDataUrl(): string {
+export function makeTorchIconDataUrl(): string {
   const s = 16;
   const c = document.createElement('canvas');
   c.width = s;
@@ -194,55 +196,6 @@ function makeTorchIconDataUrl(): string {
   return c.toDataURL('image/png');
 }
 
-function makeWoodIconDataUrl(): string {
-  const s = 16;
-  const c = document.createElement('canvas');
-  c.width = s;
-  c.height = s;
-  const ctx = c.getContext('2d')!;
-  const px = (x: number, y: number, col: string) => {
-    ctx.fillStyle = col;
-    ctx.fillRect(x, y, 1, 1);
-  };
-
-  // Subtle dark contact shadow under the angled log
-  const shadow: Array<[number, number, string]> = [
-    [5, 13, 'rgba(0,0,0,0.35)'], [6, 13, 'rgba(0,0,0,0.42)'],
-    [7, 13, 'rgba(0,0,0,0.42)'], [8, 13, 'rgba(0,0,0,0.32)'],
-    [9, 13, 'rgba(0,0,0,0.22)'],
-  ];
-  for (const [x, y, col] of shadow) px(x, y, col);
-
-  // Clean chunky octagonal PS1 log bark body (Image 3: warm furrowed brown, no side twigs)
-  const barkRows: Array<[number, number, string]> = [
-    // Far upper-right crown cap & top ridge
-    [9, 2, '#4a3320'], [10, 2, '#5e4128'], [11, 2, '#4a3320'],
-    [8, 3, '#573c25'], [9, 3, '#835d3b'], [10, 3, '#9a7048'], [11, 3, '#6e4d31'], [12, 3, '#442f1d'],
-    [7, 4, '#5a3d26'], [8, 4, '#8b6440'], [9, 4, '#9e744c'], [10, 4, '#7d5938'], [11, 4, '#63442a'], [12, 4, '#47311f'], [13, 4, '#362417'],
-    [6, 5, '#593c24'], [7, 5, '#86603c'], [8, 5, '#735032'], [9, 5, '#926a44'], [10, 5, '#68482d'], [11, 5, '#583b24'], [12, 5, '#462f1d'], [13, 5, '#332215'],
-    [5, 6, '#503621'], [6, 6, '#7a5535'], [7, 6, '#8f6742'], [8, 6, '#6a4a2e'], [9, 6, '#5a3e26'], [10, 6, '#7b5636'], [11, 6, '#4f3520'], [12, 6, '#3f2b1a'], [13, 6, '#2d1e13'],
-    [6, 7, '#6d4b2f'], [7, 7, '#5a3e26'], [8, 7, '#805b3a'], [9, 7, '#614329'], [10, 7, '#4c3420'], [11, 7, '#402c1b'], [12, 7, '#312014'],
-    [7, 8, '#5f4128'], [8, 8, '#4e3521'], [9, 8, '#6e4d30'], [10, 8, '#49321e'], [11, 8, '#362417'],
-    [8, 9, '#4c3420'], [9, 9, '#3e2919'], [10, 9, '#322115'],
-    [8, 10, '#3e2919'], [9, 10, '#2e1e12'],
-  ];
-  for (const [x, y, col] of barkRows) px(x, y, col);
-
-  // Concentric growth-ring end-cap facing lower-left (clean octagonal cut)
-  const cap: Array<[number, number, string]> = [
-    // Outer bark rim
-    [3, 7, '#4a3320'], [4, 7, '#614329'], [5, 7, '#5c3f26'],
-    [2, 8, '#48311f'], [3, 8, '#b89464'], [4, 8, '#8d663e'], [5, 8, '#bfa06e'], [6, 8, '#4f3621'],
-    [2, 9, '#523823'], [3, 9, '#8b633c'], [4, 9, '#c9aa76'], [5, 9, '#8a623c'], [6, 9, '#b59060'], [7, 9, '#442e1d'],
-    [2, 10, '#442e1d'], [3, 10, '#c09d6b'], [4, 10, '#785432'], [5, 10, '#c9aa76'], [6, 10, '#855f3a'], [7, 10, '#3d2818'],
-    [3, 11, '#4c3420'], [4, 11, '#b69060'], [5, 11, '#845e39'], [6, 11, '#b89362'], [7, 11, '#362417'],
-    [4, 12, '#422d1c'], [5, 12, '#3d291a'], [6, 12, '#312014'],
-  ];
-  for (const [x, y, col] of cap) px(x, y, col);
-
-  return c.toDataURL('image/png');
-}
-
 export class HotbarUI {
   readonly state: HotbarState;
   private readonly root: HTMLElement;
@@ -250,9 +203,12 @@ export class HotbarUI {
   private readonly iconEls: HTMLImageElement[] = [];
   private readonly countEls: HTMLSpanElement[] = [];
   private readonly flashTimers: number[] = [];
+  private readonly lastRenderedItem: Array<HotbarItemId | null> = [];
+  private readonly lastRenderedCount: number[] = [];
   private readonly labelEl: HTMLElement;
   private readonly torchIconUrl: string;
-  private readonly woodIconUrl: string;
+  private readonly stoneIconUrl: string;
+  private readonly woodIconUrls: Record<WoodItemId, string>;
   private normalBgUrl: string;
   private selectedBgUrl: string;
   private readonly cb: HotbarCallbacks;
@@ -266,7 +222,12 @@ export class HotbarUI {
     this.normalBgUrl = makeSlotBgDataUrl(false, theme);
     this.selectedBgUrl = makeSlotBgDataUrl(true, theme);
     this.torchIconUrl = makeTorchIconDataUrl();
-    this.woodIconUrl = makeWoodIconDataUrl();
+    this.stoneIconUrl = makeStoneIconDataUrl();
+    const icons = {} as Record<WoodItemId, string>;
+    for (const id of WOOD_ITEM_IDS) {
+      icons[id] = makeWoodIconDataUrl(id);
+    }
+    this.woodIconUrls = icons;
 
     this.root = document.createElement('div');
     this.root.className =
@@ -312,6 +273,8 @@ export class HotbarUI {
       btn.appendChild(countBadge);
       this.countEls.push(countBadge);
       this.flashTimers.push(0);
+      this.lastRenderedItem.push(null);
+      this.lastRenderedCount.push(-1);
 
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -349,6 +312,17 @@ export class HotbarUI {
     }
   }
 
+  getItemIconUrl(item: HotbarItemId | null): string | null {
+    if (item === 'torch') return this.torchIconUrl;
+    if (item === 'stone') return this.stoneIconUrl;
+    if (isWoodItemId(item)) return this.woodIconUrls[item];
+    return null;
+  }
+
+  getSlotBgUrls(): { normal: string; selected: string } {
+    return { normal: this.normalBgUrl, selected: this.selectedBgUrl };
+  }
+
   selectSlot(index: number): void {
     const changed = this.state.selectSlot(index);
     if (changed) {
@@ -370,49 +344,67 @@ export class HotbarUI {
   }
 
   syncSlots(flashIndices?: ReadonlyArray<number>): void {
-    if (flashIndices) {
+    let touchedTransform = false;
+    if (flashIndices && flashIndices.length > 0) {
       for (let i = 0; i < flashIndices.length; i++) {
         const idx = flashIndices[i];
         if (idx >= 0 && idx < this.flashTimers.length) {
           this.flashTimers[idx] = 0.2;
+          touchedTransform = true;
         }
       }
     }
 
     for (let i = 0; i < HOTBAR_SLOT_COUNT; i++) {
       const slot = this.state.slots[i];
+      const cnt = slot.count ?? 0;
+      const itemChanged = this.lastRenderedItem[i] !== slot.item;
+      const countChanged = this.lastRenderedCount[i] !== cnt;
+      if (!itemChanged && !countChanged) continue;
+
       const icon = this.iconEls[i];
       const badge = this.countEls[i];
       const btn = this.slotEls[i];
 
-      const cnt = slot.count ?? 0;
-      if (slot.item === 'torch') {
-        icon.src = this.torchIconUrl;
-        icon.alt = 'Torch';
-        icon.classList.remove('hidden');
-        icon.style.opacity = cnt > 0 ? '1' : '0.32';
-        icon.style.filter = cnt > 0 ? 'none' : 'grayscale(0.85)';
-        badge.textContent = String(cnt);
-        badge.style.color = cnt > 0 ? '#fff3cf' : '#95b3c9';
-        badge.classList.remove('hidden');
-        btn.setAttribute('aria-label', `Slot ${i + 1}: Torch (${cnt})`);
-      } else if (slot.item === 'wood') {
-        icon.src = this.woodIconUrl;
-        icon.alt = 'Wood';
-        icon.classList.remove('hidden');
-        icon.style.opacity = cnt > 0 ? '1' : '0.32';
-        icon.style.filter = cnt > 0 ? 'none' : 'grayscale(0.85)';
-        badge.textContent = String(cnt);
-        badge.style.color = cnt > 0 ? '#fff3cf' : '#95b3c9';
-        badge.classList.remove('hidden');
-        btn.setAttribute('aria-label', `Slot ${i + 1}: Wood (${cnt})`);
-      } else {
-        icon.classList.add('hidden');
-        badge.classList.add('hidden');
-        btn.setAttribute('aria-label', `Slot ${i + 1}: Empty`);
+      if (itemChanged) {
+        if (slot.item === 'torch') {
+          icon.src = this.torchIconUrl;
+          icon.alt = 'Torch';
+          icon.classList.remove('hidden');
+          badge.classList.remove('hidden');
+        } else if (slot.item === 'stone') {
+          icon.src = this.stoneIconUrl;
+          icon.alt = 'Stone';
+          icon.classList.remove('hidden');
+          badge.classList.remove('hidden');
+        } else if (isWoodItemId(slot.item)) {
+          icon.src = this.woodIconUrls[slot.item];
+          icon.alt = slot.label;
+          icon.classList.remove('hidden');
+          badge.classList.remove('hidden');
+        } else {
+          icon.classList.add('hidden');
+          badge.classList.add('hidden');
+          btn.setAttribute('aria-label', `Slot ${i + 1}: Empty`);
+        }
+        this.lastRenderedItem[i] = slot.item;
       }
+
+      if (slot.item !== null) {
+        const prevEmpty = this.lastRenderedCount[i] <= 0;
+        const nowEmpty = cnt <= 0;
+        if (itemChanged || prevEmpty !== nowEmpty) {
+          icon.style.opacity = nowEmpty ? '0.32' : '1';
+          icon.style.filter = nowEmpty ? 'grayscale(0.85)' : 'none';
+          badge.style.color = nowEmpty ? '#95b3c9' : '#fff3cf';
+        }
+        badge.textContent = String(cnt);
+        btn.setAttribute('aria-label', `Slot ${i + 1}: ${slot.label} (${cnt})`);
+      }
+      this.lastRenderedCount[i] = cnt;
     }
-    this.updateSlotTransforms();
+
+    if (touchedTransform) this.updateSlotTransforms();
   }
 
   private updateSlotTransforms(): void {
@@ -454,6 +446,7 @@ export class HotbarUI {
       el.style.zIndex = active ? '2' : '1';
       el.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+    this.updateSlotTransforms();
     const label = this.state.activeSlot.label;
     if (flashLabel && label) {
       this.labelEl.textContent = label;

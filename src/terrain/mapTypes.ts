@@ -489,10 +489,14 @@ export interface GeneratedMapData {
   torchCount?: number;
   /** Full hotbar slots 1..9 snapshot (supports stacked wood & torches up to 100 each). */
   hotbarSlots?: SavedHotbarSlot[];
+  /** Extra 27-slot backpack bag snapshot (stacks up to 100 per slot). */
+  bagSlots?: SavedHotbarSlot[];
   /** Removed procedural fallen log keys persisted with the map save. */
   removedLogKeys?: string[];
   /** Removed procedural tree stump keys persisted with the map save. */
   removedStumpKeys?: string[];
+  /** Removed procedural ground stone keys persisted with the map save. */
+  removedStoneKeys?: string[];
   preview: MapPreviewData;
 }
 

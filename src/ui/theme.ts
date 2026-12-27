@@ -47,13 +47,13 @@ export function loadUiTheme(): UiTheme {
   } catch {
     // Ignore storage access errors in private/restricted iframes
   }
-  return 'aero';
+  return 'dark';
 }
 
 export function getCurrentUiTheme(): UiTheme {
-  if (typeof document === 'undefined') return 'aero';
+  if (typeof document === 'undefined') return 'dark';
   const attr = document.documentElement.dataset.aqTheme ?? null;
-  return isValidTheme(attr) ? attr : 'aero';
+  return isValidTheme(attr) ? attr : 'dark';
 }
 
 export function applyUiTheme(theme: UiTheme, persist = true): void {
@@ -73,7 +73,6 @@ export function applyUiTheme(theme: UiTheme, persist = true): void {
 }
 
 export function initUiTheme(): UiTheme {
-  const theme = loadUiTheme();
-  applyUiTheme(theme, false);
-  return theme;
+  applyUiTheme('dark', true);
+  return 'dark';
 }

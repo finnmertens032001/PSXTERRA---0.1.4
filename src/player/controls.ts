@@ -37,6 +37,7 @@ export class PlayerControls {
   pitch = -0.08;
   flyMode = false;
   isLocked = false;
+  isPrimaryHeld = false;
   sensitivity = 1.0;
   enabled = true;
   readonly input: InputState = {
@@ -61,6 +62,7 @@ export class PlayerControls {
   private readonly handleClear: () => void;
   private readonly handleClick: () => void;
   private readonly handleMouseDown: (e: MouseEvent) => void;
+  private readonly handleMouseUp: (e: MouseEvent) => void;
   private readonly handleContextMenu: (e: MouseEvent) => void;
 
   constructor(domElement: HTMLElement, onLockChange?: (locked: boolean) => void) {
@@ -221,10 +223,15 @@ export class PlayerControls {
       if (document.pointerLockElement !== this.domElement || !this.isLocked) return;
       if (performance.now() < this.lockGuardUntilMs) return;
       if (e.button === 0) {
+        this.isPrimaryHeld = true;
         this.emitMouse('primary');
       } else if (e.button === 2) {
         this.emitMouse('secondary');
       }
+    };
+
+    this.handleMouseUp = (e) => {
+      if (e.button === 0) this.isPrimaryHeld = false;
     };
 
     this.handleContextMenu = (e) => {
@@ -234,6 +241,7 @@ export class PlayerControls {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('mousemove', this.handleMouseMove);
+    window.addEventListener('mouseup', this.handleMouseUp);
     window.addEventListener('blur', this.handleClear);
     document.addEventListener('visibilitychange', this.handleClear);
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
@@ -313,12 +321,14 @@ export class PlayerControls {
     this.ctrlHeld = false;
     this.doubleTapRun = false;
     this.lastForwardTapMs = 0;
+    this.isPrimaryHeld = false;
   }
 
   dispose(): void {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('mousemove', this.handleMouseMove);
+    window.removeEventListener('mouseup', this.handleMouseUp);
     window.removeEventListener('blur', this.handleClear);
     document.removeEventListener('visibilitychange', this.handleClear);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);

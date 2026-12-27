@@ -38,6 +38,7 @@ export class AmbienceAudio {
   private torchRelightBuf: AudioBuffer | null = null;
   private woodChopBuf: AudioBuffer | null = null;
   private woodBreakBuf: AudioBuffer | null = null;
+  private stoneBreakBuf: AudioBuffer | null = null;
   private treeFallBuf: AudioBuffer | null = null;
   private woodPickupBuf: AudioBuffer | null = null;
   private readonly footsteps = new FootstepEngine();
@@ -619,6 +620,33 @@ export class AmbienceAudio {
       }
     });
 
+    // Stone break / cobble clack: crisp muted mineral knock + short pebble crunch
+    this.stoneBreakBuf = makeBuf(0.16, (out, rate) => {
+      let ph1 = 0;
+      let ph2 = 0;
+      let prev = 0;
+      let lp = 0;
+      for (let i = 0; i < out.length; i++) {
+        const t = i / rate;
+        let sample = 0;
+        if (t < 0.065) {
+          ph1 += (640 - t * 2400) / rate;
+          ph2 += (1180 - t * 4200) / rate;
+          const env = t < 0.0025 ? t / 0.0025 : Math.exp(-(t - 0.0025) * 62);
+          sample += (Math.sin(ph1 * Math.PI * 2) * 0.55 + Math.sin(ph2 * Math.PI * 2) * 0.30) * env * 0.24;
+        }
+        if (t < 0.12) {
+          const n = Math.random() * 2 - 1;
+          const hp = n - prev * 0.65;
+          prev = n;
+          lp += (hp - lp) * 0.52;
+          const env = Math.exp(-t * 42);
+          sample += lp * env * 0.26;
+        }
+        out[i] = Math.max(-1, Math.min(1, sample));
+      }
+    });
+
     // Tree fall ground impact: deep heavy thud + leafy rustle crash
     this.treeFallBuf = makeBuf(0.55, (out, rate) => {
       let ph = 0;
@@ -704,6 +732,10 @@ export class AmbienceAudio {
 
   playWoodPickup(): void {
     this.playCachedBuffer(this.woodPickupBuf, 0.96 + Math.random() * 0.10);
+  }
+
+  playStoneBreak(): void {
+    this.playCachedBuffer(this.stoneBreakBuf, 0.90 + Math.random() * 0.20);
   }
 
   private playBirdChirp(): void {

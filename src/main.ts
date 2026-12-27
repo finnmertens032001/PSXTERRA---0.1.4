@@ -91,6 +91,7 @@ import { CLOUD_CAMERA_FAR_M, resolveCloudCameraNearFar } from './world/sky/cloud
 import { BiomeTeleportPanel } from './ui/biomeTeleportPanel';
 import { WeatherPanel } from './ui/weatherPanel';
 import { HotbarUI } from './ui/hotbar';
+import { InventoryPanel } from './ui/inventoryPanel';
 import { MainMenu } from './ui/mainMenu';
 import { OptionsPanel, type OptionsChangeMeta } from './ui/optionsPanel';
 import { LoadMapPanel } from './ui/loadMapPanel';
@@ -112,12 +113,16 @@ import type {
 import type { LogCollider } from './world/vegetation';
 import { ChopProgressBar } from './ui/chopProgressBar';
 import { WoodChoppingSystem } from './world/woodChopping';
+import { createWoodTextureLibrary } from './world/woodTextures';
+import { HeldItemSystem } from './world/heldItem';
+import { speciesToWoodItemId, type WoodItemId } from './world/woodTypes';
 import { DEFAULT_INITIAL_TORCHES } from './world/hotbarState';
 import {
   CHOP_REACH_M,
   ChopProgressTracker,
   raycastChoppableTarget,
   type ChoppableLogCollider,
+  type ChoppableStoneCollider,
   type ChoppableStumpCollider,
   type ChopTargetHit,
 } from './world/woodChoppingState';
@@ -161,6 +166,44 @@ hudRoot.appendChild(fpsReadout);
 
 const hotbar = new HotbarUI(hudRoot, {}, 1);
 const chopBar = new ChopProgressBar(hudRoot);
+const inventoryPanel = new InventoryPanel(hudRoot, hotbar.state, {
+  getItemIconUrl: (item) => hotbar.getItemIconUrl(item),
+  onOpenChange: (open) => {
+    if (open) {
+      biomePanel.setOpen(false);
+      weatherPanel.setOpen(false);
+      releasePointerLockSilently();
+      controls.enabled = false;
+      controls.clearInputs();
+      chopBar.hide();
+      torchHintEl.classList.add('hidden');
+    } else if (
+      appScreen === 'game' &&
+      !paused &&
+      !optionsPanel.isOpen() &&
+      !loadMapPanel.isOpen() &&
+      !biomePanel.isOpen() &&
+      !weatherPanel.isOpen()
+    ) {
+      controls.enabled = true;
+      controls.suppressMouseActions(240);
+      prevMs = performance.now();
+      controls.requestLock();
+    }
+  },
+  onInventoryMutated: (touchedHotbar) => {
+    hotbar.syncSlots(touchedHotbar);
+    if (currentMapData) {
+      currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
+      currentMapData.bagSlots = hotbar.state.getBagSnapshot();
+      currentMapData.torchCount = hotbar.state.getTorchCount();
+    }
+    persistTorchState();
+  },
+  onCraftSuccess: () => {
+    audio.playWoodPickup();
+  },
+});
 
 // Minimalist "E" hint displayed ONLY while aiming directly at a placed torch within 3 m
 const torchHintEl = document.createElement('div');
@@ -248,11 +291,14 @@ let prevTorchYaw = 0;
 let prevTorchPitch = 0;
 const _emptyAimEval: AimEvaluation = { aimedTorchId: null, aimedTorchLit: false, placementHit: null };
 let lastAimEval: AimEvaluation = _emptyAimEval;
-const woodChopping = new WoodChoppingSystem(scene, sampler, tex.foliage);
+const woodLib = createWoodTextureLibrary();
+const heldItem = new HeldItemSystem(woodLib);
+const woodChopping = new WoodChoppingSystem(scene, sampler, tex.foliage, woodLib);
 const chopTracker = new ChopProgressTracker();
 const _chopTreesScratch: TorchTreeCollider[] = [];
 const _chopLogsScratch: ChoppableLogCollider[] = [];
 const _chopStumpsScratch: ChoppableStumpCollider[] = [];
+const _chopStonesScratch: ChoppableStoneCollider[] = [];
 let lastChopTarget: ChopTargetHit | null = null;
 let chopPunchTimer = 0;
 
@@ -303,7 +349,7 @@ const controls = new PlayerControls(renderer.domElement, (locked) => {
       ignoreNextUnlockPause = false;
       return;
     }
-    if (!optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen()) {
+    if (!optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen() && !inventoryPanel.isOpen()) {
       openPauseMenu();
     }
   }
@@ -383,7 +429,9 @@ function placedTorchSignature(): string {
 }
 
 function hotbarSignature(): string {
-  return hotbar.state.getSlotsSnapshot().map((s) => `${s.index}:${s.item}:${s.count}`).join('|');
+  const hb = hotbar.state.getSlotsSnapshot().map((s) => `${s.index}:${s.item}:${s.count}`).join('|');
+  const bag = hotbar.state.getBagSnapshot().map((s) => `${s.index}:${s.item}:${s.count}`).join('|');
+  return `${hb}#${bag}`;
 }
 
 function captureSnapshot(): SaveSnapshot {
@@ -395,7 +443,10 @@ function captureSnapshot(): SaveSnapshot {
     flyMode: controls.flyMode,
     timeHour: clock.hour,
     removedCount: world.getRemovedTreeIds().length,
-    removedWoodCount: world.getRemovedLogKeys().length + world.getRemovedStumpKeys().length,
+    removedWoodCount:
+      world.getRemovedLogKeys().length +
+      world.getRemovedStumpKeys().length +
+      world.getRemovedStoneKeys().length,
     torchCount: hotbar.state.getTorchCount(),
     hotbarSig: hotbarSignature(),
     placedTorchSig: placedTorchSignature(),
@@ -413,7 +464,12 @@ function isGameDirty(): boolean {
   if (moved > 1.0) return true;
   if (controls.flyMode !== savedSnapshot.flyMode) return true;
   if (world.getRemovedTreeIds().length !== savedSnapshot.removedCount) return true;
-  if (world.getRemovedLogKeys().length + world.getRemovedStumpKeys().length !== savedSnapshot.removedWoodCount) return true;
+  if (
+    world.getRemovedLogKeys().length +
+      world.getRemovedStumpKeys().length +
+      world.getRemovedStoneKeys().length !==
+    savedSnapshot.removedWoodCount
+  ) return true;
   if (hotbar.state.getTorchCount() !== savedSnapshot.torchCount) return true;
   if (hotbarSignature() !== savedSnapshot.hotbarSig) return true;
   if (placedTorchSignature() !== savedSnapshot.placedTorchSig) return true;
@@ -486,9 +542,11 @@ async function saveCurrentGame(
   currentMapData.removedTreeIds = world.getRemovedTreeIds();
   currentMapData.removedLogKeys = world.getRemovedLogKeys();
   currentMapData.removedStumpKeys = world.getRemovedStumpKeys();
+  currentMapData.removedStoneKeys = world.getRemovedStoneKeys();
   currentMapData.placedTorches = placedTorches.getRecords();
   currentMapData.torchCount = hotbar.state.getTorchCount();
   currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
+  currentMapData.bagSlots = hotbar.state.getBagSnapshot();
   currentMapData.playerState = {
     x: player.x,
     y: player.y,
@@ -618,11 +676,12 @@ const biomePanel = new BiomeTeleportPanel(hudRoot, {
   onOpenChange: (open) => {
     if (open) {
       weatherPanel.setOpen(false);
+      inventoryPanel.setOpen(false);
       releasePointerLockSilently();
       controls.enabled = false;
       controls.clearInputs();
       refreshBiomePanelDistances();
-    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !weatherPanel.isOpen()) {
+    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !weatherPanel.isOpen() && !inventoryPanel.isOpen()) {
       controls.enabled = true;
       prevMs = performance.now();
     }
@@ -739,11 +798,12 @@ const weatherPanel = new WeatherPanel(hudRoot, {
   onOpenChange: (open) => {
     if (open) {
       biomePanel.setOpen(false);
+      inventoryPanel.setOpen(false);
       releasePointerLockSilently();
       controls.enabled = false;
       controls.clearInputs();
       refreshWeatherPanelState();
-    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen()) {
+    } else if (appScreen === 'game' && !paused && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !inventoryPanel.isOpen()) {
       controls.enabled = true;
       prevMs = performance.now();
     }
@@ -828,6 +888,7 @@ function applyOptions(opts: GameOptions, meta?: OptionsChangeMeta): void {
   camera.aspect = lowRes.width / lowRes.height;
   camera.updateProjectionMatrix();
   torch.setAspect(camera.aspect);
+  heldItem.setAspect(camera.aspect);
 
   outerLandscape.setVisible(userOptions.graphics.outsideLandscape);
   fpsReadout.classList.toggle('hidden', !userOptions.graphics.showFps || appScreen !== 'game');
@@ -957,6 +1018,7 @@ function openPauseMenu(): void {
   controls.clearInputs();
   biomePanel.setOpen(false);
   weatherPanel.setOpen(false);
+  inventoryPanel.setOpen(false);
   releasePointerLockSilently();
   pauseMenu.show(currentMapMeta?.name ?? getDefaultSaveName());
 }
@@ -969,6 +1031,7 @@ function resumeGame(): void {
   loadMapPanel.hide();
   biomePanel.setOpen(false);
   weatherPanel.setOpen(false);
+  inventoryPanel.setOpen(false);
   controls.enabled = true;
   controls.suppressMouseActions(240);
   prevMs = performance.now();
@@ -982,6 +1045,7 @@ function unloadActiveWorld(): void {
   pauseMenu.hide();
   biomePanel.setOpen(false);
   weatherPanel.setOpen(false);
+  inventoryPanel.setOpen(false);
   torchHintEl.classList.add('hidden');
   placedTorches.clear();
   woodChopping.clear();
@@ -1028,6 +1092,7 @@ function showScreen(next: AppScreen): void {
     paused = false;
     biomePanel.setOpen(false);
     weatherPanel.setOpen(false);
+    inventoryPanel.setOpen(false);
   }
   fpsReadout.classList.toggle('hidden', !userOptions.graphics.showFps || next !== 'game');
   hotbar.setVisible(next === 'game');
@@ -1335,8 +1400,9 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   placedTorches.setLightBudgetForLoad(resolvePlacedTorchLightCount(userOptions.graphics.placedTorchLights));
   _aimQuery.mapHalfM = data.halfM;
 
-  // Restore saved removed fallen logs / stumps
+  // Restore saved removed fallen logs / stumps / ground stones
   world.setRemovedWoodKeys(data.removedLogKeys ?? [], data.removedStumpKeys ?? []);
+  world.setRemovedStoneKeys(data.removedStoneKeys ?? []);
 
   // Restore saved torches & full 1..9 hotbar slots (backward-safe defaults: [] and 16 torches)
   const loadedCount =
@@ -1344,6 +1410,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
       ? data.torchCount
       : DEFAULT_INITIAL_TORCHES;
   hotbar.state.loadSlotsSnapshot(data.hotbarSlots, loadedCount);
+  hotbar.state.loadBagSnapshot(data.bagSlots);
   placedTorches.loadRecords(data.placedTorches);
   if (data.removedTreeIds && data.removedTreeIds.length > 0) {
     const refunded = placedTorches.removeAttachedToTreeIds(new Set(data.removedTreeIds), false);
@@ -1363,6 +1430,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   // Pre-compile all active scene shaders & perform initial sun shadow bake during load
   // so shadow re-bakes and placing/selecting torches never stutter mid-play.
   sunShadows.markDirty();
+  woodChopping.warmMaterials();
   renderer.compile(scene, camera);
   renderWorldFrame(0);
 }
@@ -1370,7 +1438,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
 // Approved hotkeys only: F (fly in controls), Esc (pause), plus hidden B (biomes) & P (weather)
 controls.onToggle('pause', () => {
   if (appScreen !== 'game') return;
-  if (optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || pauseMenu.isOpen()) return;
+  if (optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen() || pauseMenu.isOpen()) return;
   openPauseMenu();
 });
 
@@ -1385,25 +1453,28 @@ controls.onToggle('weather', () => {
 });
 
 controls.onToggle('torchRotate', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) return;
   if (!hotbar.state.isTorchHeld()) return;
   placedTorches.rotatePreviewStep();
 });
 
 controls.onToggle('torchToggle', () => {
   if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
-  if (!controls.isLocked || camUnderwater) return;
-  const id = lastAimEval.aimedTorchId;
-  if (!id) return;
-  const nowLit = placedTorches.toggleLit(id);
-  if (nowLit === null) return;
-  if (nowLit) audio.playTorchRelight();
-  else audio.playTorchExtinguish();
-  persistTorchState();
+  // Aiming directly at a placed torch keeps E toggling/relighting it; otherwise E opens Inventory & Crafting
+  if (controls.isLocked && !camUnderwater && !inventoryPanel.isOpen() && lastAimEval.aimedTorchId) {
+    const nowLit = placedTorches.toggleLit(lastAimEval.aimedTorchId);
+    if (nowLit !== null) {
+      if (nowLit) audio.playTorchRelight();
+      else audio.playTorchExtinguish();
+      persistTorchState();
+    }
+    return;
+  }
+  inventoryPanel.toggle();
 });
 
 controls.onMouseAction('secondary', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) return;
   if (camUnderwater || !hotbar.state.isTorchHeld()) return;
   const hit = lastAimEval.placementHit;
   if (!hit) return;
@@ -1414,25 +1485,44 @@ controls.onMouseAction('secondary', () => {
   persistTorchState();
 });
 
-controls.onMouseAction('primary', () => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
-  // 1) Breaking a placed torch takes priority when aimed directly at it
-  const id = lastAimEval.aimedTorchId;
-  if (id) {
-    const broken = placedTorches.breakTorch(id);
-    if (!broken) return;
-    const res = hotbar.state.addItem('torch', 1);
-    hotbar.syncSlots(res.touchedSlots);
-    audio.playTorchBreak();
-    persistTorchState();
+function performChopHit(): void {
+  if (camUnderwater || !lastChopTarget || !chopTracker.canSwing(elapsed)) return;
+  const hit = lastChopTarget;
+
+  // Breakable ground stones break in 1 hit with NO progress bar and drop 1 stone item
+  if (hit.kind === 'stone') {
+    chopTracker.applyHit(hit, elapsed);
+    chopPunchTimer = 0.09;
+    heldItem.triggerSwing();
+    audio.playStoneBreak();
+    woodChopping.spawnHitSplinters(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz, 5, 'stone');
+    woodChopping.spawnHitSplinters(hit.x, hit.y + 0.04, hit.z, 0, 1, 0, 2, 'dust');
+    chopBar.hide();
+    world.removeStoneByKey(hit.key);
+    woodChopping.spawnWoodDropsBurst(
+      hit.originX,
+      hit.originY + 0.18,
+      hit.originZ,
+      hit.originX,
+      hit.originY + 0.18,
+      hit.originZ,
+      1,
+      'stone',
+    );
+    lastChopTarget = null;
     return;
   }
 
-  // 2) Wood chopping: hit any tree, fallen log, or tree stump within reach
-  if (camUnderwater || !lastChopTarget || !chopTracker.canSwing(elapsed)) return;
-  const hit = lastChopTarget;
+  const treeInfo = hit.kind === 'tree' && hit.treeId !== undefined
+    ? world.getTreeVisualInfo(hit.treeId)
+    : null;
+  const woodItem: WoodItemId = hit.kind === 'tree'
+    ? (treeInfo ? speciesToWoodItemId(treeInfo.species) : 'wood_oak')
+    : (hit.woodItem ?? 'wood_oak');
+
   const res = chopTracker.applyHit(hit, elapsed);
   chopPunchTimer = 0.11;
+  heldItem.triggerSwing();
   audio.playWoodChop();
   woodChopping.spawnHitSplinters(
     hit.x,
@@ -1441,8 +1531,9 @@ controls.onMouseAction('primary', () => {
     hit.nx,
     hit.ny,
     hit.nz,
-    res.broken ? 12 : 8,
+    res.broken ? 7 : 4,
     'wood',
+    woodItem,
   );
 
   if (!res.broken) {
@@ -1461,7 +1552,6 @@ controls.onMouseAction('primary', () => {
   chopBar.hide();
   audio.playWoodBreak();
   if (hit.kind === 'tree' && hit.treeId !== undefined) {
-    const treeInfo = world.getTreeVisualInfo(hit.treeId);
     removeWorldTreeById(hit.treeId);
     if (treeInfo) {
       woodChopping.spawnFallingTree(treeInfo, _playerVec.x, _playerVec.z, res.dropCount);
@@ -1474,6 +1564,7 @@ controls.onMouseAction('primary', () => {
         hit.originY + 0.5,
         hit.originZ,
         res.dropCount,
+        woodItem,
       );
     }
   } else if (hit.kind === 'log') {
@@ -1486,6 +1577,7 @@ controls.onMouseAction('primary', () => {
       hit.by ?? hit.originY,
       hit.bz ?? hit.originZ,
       res.dropCount,
+      woodItem,
     );
   } else {
     world.removeStumpByKey(hit.key);
@@ -1497,13 +1589,32 @@ controls.onMouseAction('primary', () => {
       hit.originY + 0.35,
       hit.originZ + 0.25,
       res.dropCount,
+      woodItem,
     );
   }
   lastChopTarget = null;
+}
+
+controls.onMouseAction('primary', () => {
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) return;
+  // 1) Breaking a placed torch takes priority when aimed directly at it (click only, not hold)
+  const id = lastAimEval.aimedTorchId;
+  if (id) {
+    const broken = placedTorches.breakTorch(id);
+    if (!broken) return;
+    const res = hotbar.state.addItem('torch', 1, undefined, true);
+    hotbar.syncSlots(res.touchedSlots);
+    audio.playTorchBreak();
+    persistTorchState();
+    return;
+  }
+
+  // 2) Wood chopping: hit any tree, fallen log, or tree stump within reach
+  performChopHit();
 });
 
 const handleHotbarKeyDown = (e: KeyboardEvent) => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) {
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) {
     return;
   }
   const target = e.target as HTMLElement | null;
@@ -1519,7 +1630,7 @@ const handleHotbarKeyDown = (e: KeyboardEvent) => {
   }
 };
 const handleHotbarWheel = (e: WheelEvent) => {
-  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) {
+  if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) {
     return;
   }
   if (Math.abs(e.deltaY) < 4) return;
@@ -1541,6 +1652,7 @@ function handleResize(): void {
   camera.aspect = lowRes.width / lowRes.height;
   camera.updateProjectionMatrix();
   torch.setAspect(camera.aspect);
+  heldItem.setAspect(camera.aspect);
   if (paused) needsPausedRender = true;
 }
 window.addEventListener('resize', handleResize);
@@ -1711,7 +1823,7 @@ function renderWorldFrame(dtSim: number): void {
   placedTorches.update(dtSim, elapsed, _playerVec);
 
   // Evaluate 3 m aim target for placement preview, break, wood chopping, and tiny "E" hint
-  const canAim = appScreen === 'game' && !paused && !camUnderwater && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen();
+  const canAim = appScreen === 'game' && !paused && !camUnderwater && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen() && !inventoryPanel.isOpen();
   if (canAim) {
     camera.getWorldDirection(_aimDir);
     world.collectNearbyTorchTrees(_playerVec.x, _playerVec.z, 5.5, _aimTreesScratch);
@@ -1728,10 +1840,11 @@ function renderWorldFrame(dtSim: number): void {
     );
     torchHintEl.classList.toggle('hidden', lastAimEval.aimedTorchId === null);
 
-    // Choppable target raycast (ALL trees including dwarf pines, fallen logs, and stumps)
+    // Choppable target raycast (ALL trees including dwarf pines, fallen logs, stumps, and ground stones)
     world.collectNearbyChoppableTrees(_playerVec.x, _playerVec.z, 6.0, _chopTreesScratch);
     world.collectNearbyChoppableLogs(_playerVec.x, _playerVec.z, 7.0, _chopLogsScratch);
     world.collectNearbyChoppableStumps(_playerVec.x, _playerVec.z, 5.5, _chopStumpsScratch);
+    world.collectNearbyChoppableStones(_playerVec.x, _playerVec.z, 5.5, _chopStonesScratch);
     lastChopTarget = raycastChoppableTarget(
       _playerVec.x, _playerVec.y, _playerVec.z,
       _aimDir.x, _aimDir.y, _aimDir.z,
@@ -1739,8 +1852,14 @@ function renderWorldFrame(dtSim: number): void {
       _chopLogsScratch,
       _chopStumpsScratch,
       CHOP_REACH_M,
+      _chopStonesScratch,
     );
     chopBar.setReticleHighlight(lastAimEval.aimedTorchId ? 'torch' : lastChopTarget ? 'chop' : 'none');
+
+    // Hold-to-chop: keep swinging smoothly at the bare-hand pace while holding left mouse button
+    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId && lastChopTarget && chopTracker.canSwing(elapsed)) {
+      performChopHit();
+    }
   } else {
     placedTorches.hidePreview();
     lastAimEval = _emptyAimEval;
@@ -1769,10 +1888,11 @@ function renderWorldFrame(dtSim: number): void {
     dtSim,
     elapsed,
     _playerVec,
-    (count) => {
-      const addedRes = hotbar.state.addItem('wood', count);
+    (woodItem, count) => {
+      const addedRes = hotbar.state.addItem(woodItem, count, undefined, true);
       if (addedRes.added > 0) {
         hotbar.syncSlots(addedRes.touchedSlots);
+        if (inventoryPanel.isOpen()) inventoryPanel.syncVisuals();
         audio.playWoodPickup();
       }
       return addedRes.added;
@@ -2192,10 +2312,24 @@ function renderWorldFrame(dtSim: number): void {
   post.setTime(elapsed);
   const flashExpBoost = !camUnderwater ? flash * (wState.lightningIsDistant ? 0.14 : 0.34) : 0;
   post.setFrameExposure(pal.exposure * CONFIG.EXPOSURE_LIFT * (1 + flashExpBoost));
+  const worldLightLvl = clamp(hemi.intensity * 0.9 + sun.intensity * 0.45, 0.22, 1.15);
+  woodChopping.setParticleLightLevel(worldLightLvl);
+  heldItem.update({
+    item: hotbar.state.getHeldHandItem(),
+    dt: dtSim,
+    moveSpeed: player.moveSpeed ?? 0,
+    sprinting: controls.input.run,
+    crouching: controls.input.crouch,
+    yawVel,
+    pitchVel,
+    underwater: camUnderwater,
+    lightLevel: worldLightLvl,
+  });
   renderer.setRenderTarget(lowRes.target);
   renderer.clear();
   renderer.render(scene, camera);
   torch.renderViewmodel(renderer);
+  heldItem.renderViewmodel(renderer);
   post.render(renderer, renderer.domElement.width, renderer.domElement.height);
 }
 
@@ -2296,10 +2430,13 @@ window.addEventListener('beforeunload', () => {
   window.removeEventListener('keydown', handleHotbarKeyDown);
   window.removeEventListener('wheel', handleHotbarWheel);
   unloadActiveWorld();
+  inventoryPanel.dispose();
   hotbar.dispose();
   chopBar.dispose();
   torchHintEl.remove();
   woodChopping.dispose();
+  heldItem.dispose();
+  woodLib.dispose();
   placedTorches.dispose();
   torch.dispose();
   mainMenu.dispose();

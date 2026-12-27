@@ -5,6 +5,38 @@ import {
   MAX_WOOD_STACK,
 } from '../world/hotbarState';
 import {
+  SPECIES_ACACIA,
+  SPECIES_ALEPPO_PINE,
+  SPECIES_ASPEN,
+  SPECIES_BAOBAB,
+  SPECIES_BEECH,
+  SPECIES_BIRCH,
+  SPECIES_BROADLEAF,
+  SPECIES_CONIFER,
+  SPECIES_CORK_OAK,
+  SPECIES_DATE_PALM,
+  SPECIES_DEAD_TREE,
+  SPECIES_DOUGLAS_FIR,
+  SPECIES_DWARF_PINE,
+  SPECIES_FAN_PALM,
+  SPECIES_JUNGLE_PALM,
+  SPECIES_MAPLE,
+  SPECIES_MTN_DEAD_CONIFER,
+  SPECIES_MTN_FIR,
+  SPECIES_MTN_SPRUCE_FULL,
+  SPECIES_OLD_OAK,
+  SPECIES_OLIVE_TREE,
+  SPECIES_PINE,
+  SPECIES_RED_ALDER,
+  SPECIES_WESTERN_REDCEDAR,
+} from '../world/forestField';
+import {
+  WOOD_ITEM_IDS,
+  resolveLogWoodItemId,
+  resolveStumpWoodItemId,
+  speciesToWoodItemId,
+} from '../world/woodTypes';
+import {
   CHOP_BAR_HIDE_DELAY_S,
   CHOP_COOLDOWN_S,
   CHOP_PROGRESS_RESET_S,
@@ -20,6 +52,7 @@ import {
   computeTreeMaxHp,
   evaluateTreeFallCurve,
   makeLogKey,
+  makeStoneKey,
   makeStumpKey,
   makeTreeKey,
   raycastChoppableTarget,
@@ -99,6 +132,20 @@ describe('Choppable target raycasting', () => {
     // Out of reach -> null
     const farHit = raycastChoppableTarget(0, 1.5, 5, 0, 0, -1, trees, logs, stumps, CHOP_REACH_M);
     expect(farHit).toBeNull();
+
+    // Breakable ground stone within reach -> 1 hit breaks immediately with 1 drop and no progress bar
+    const stones = [
+      { key: makeStoneKey(0, -1.6), x: 0, baseY: 0, z: -1.6, radiusM: 0.34, heightM: 0.45 },
+    ];
+    const stoneHit = raycastChoppableTarget(0, 1.5, 0, 0, -0.68, -0.73, [], [], [], CHOP_REACH_M, stones);
+    expect(stoneHit?.kind).toBe('stone');
+    expect(stoneHit?.key).toBe(makeStoneKey(0, -1.6));
+    const tracker = new ChopProgressTracker();
+    const stoneRes = tracker.applyHit(stoneHit!, 2.0);
+    expect(stoneRes.maxHp).toBe(1);
+    expect(stoneRes.broken).toBe(true);
+    expect(stoneRes.dropCount).toBe(1);
+    expect(tracker.getActiveProgress(2.0)).toBeNull();
   });
 });
 
@@ -112,6 +159,9 @@ describe('ChopProgressTracker lifecycle', () => {
       [],
     )!;
     expect(target).not.toBeNull();
+
+    // Verify slower bare-hand cooldown pace
+    expect(CHOP_COOLDOWN_S).toBeGreaterThanOrEqual(0.55);
 
     const first = tracker.applyHit(target, 1.0);
     expect(first.broken).toBe(false);
@@ -129,52 +179,155 @@ describe('ChopProgressTracker lifecycle', () => {
 
     // Hit until broken
     let res = fresh;
-    let t = 20.5;
+    let t = 20.0 + CHOP_COOLDOWN_S + 0.01;
     while (!res.broken) {
       res = tracker.applyHit(target, t);
-      t += 0.5;
+      t += CHOP_COOLDOWN_S + 0.01;
     }
     expect(res.dropCount).toBe(computeTreeDropCount(4, 0.14));
     expect(tracker.getActiveProgress(t)).toBeNull();
   });
 });
 
+describe('Grouped wood family mappings', () => {
+  it('maps tree species by actual bark color into 7 wood families and resolves logs & stumps', () => {
+    expect(WOOD_ITEM_IDS).toEqual([
+      'wood_pine',
+      'wood_oak',
+      'wood_birch',
+      'wood_grey',
+      'wood_palm',
+      'wood_savanna',
+      'wood_dead',
+    ]);
+
+    // Bright white/cream bark (Birch, Aspen)
+    expect(speciesToWoodItemId(SPECIES_BIRCH)).toBe('wood_birch');
+    expect(speciesToWoodItemId(SPECIES_ASPEN)).toBe('wood_birch');
+
+    // Cool pale/silver-grey bark (Beech, Red Alder, Olive, Aleppo Pine)
+    expect(speciesToWoodItemId(SPECIES_BEECH)).toBe('wood_grey');
+    expect(speciesToWoodItemId(SPECIES_RED_ALDER)).toBe('wood_grey');
+    expect(speciesToWoodItemId(SPECIES_OLIVE_TREE)).toBe('wood_grey');
+    expect(speciesToWoodItemId(SPECIES_ALEPPO_PINE)).toBe('wood_grey');
+
+    // Warm reddish-amber bark (Pine, Dwarf Pine, Douglas Fir, Redcedar)
+    expect(speciesToWoodItemId(SPECIES_PINE)).toBe('wood_pine');
+    expect(speciesToWoodItemId(SPECIES_DWARF_PINE)).toBe('wood_pine');
+    expect(speciesToWoodItemId(SPECIES_DOUGLAS_FIR)).toBe('wood_pine');
+    expect(speciesToWoodItemId(SPECIES_WESTERN_REDCEDAR)).toBe('wood_pine');
+
+    // Dark/medium brown furrowed bark (Oak, Broadleaf, Maple, Spruce, Fir, Acacia)
+    expect(speciesToWoodItemId(SPECIES_OLD_OAK)).toBe('wood_oak');
+    expect(speciesToWoodItemId(SPECIES_BROADLEAF)).toBe('wood_oak');
+    expect(speciesToWoodItemId(SPECIES_MAPLE)).toBe('wood_oak');
+    expect(speciesToWoodItemId(SPECIES_CONIFER)).toBe('wood_oak');
+    expect(speciesToWoodItemId(SPECIES_MTN_SPRUCE_FULL)).toBe('wood_oak');
+    expect(speciesToWoodItemId(SPECIES_MTN_FIR)).toBe('wood_oak');
+    expect(speciesToWoodItemId(SPECIES_ACACIA)).toBe('wood_oak');
+
+    // Ringed golden-tan palm trunks
+    expect(speciesToWoodItemId(SPECIES_DATE_PALM)).toBe('wood_palm');
+    expect(speciesToWoodItemId(SPECIES_FAN_PALM)).toBe('wood_palm');
+    expect(speciesToWoodItemId(SPECIES_JUNGLE_PALM)).toBe('wood_palm');
+
+    // Warm pale ochre/tan bark (Baobab, Cork Oak)
+    expect(speciesToWoodItemId(SPECIES_BAOBAB)).toBe('wood_savanna');
+    expect(speciesToWoodItemId(SPECIES_CORK_OAK)).toBe('wood_savanna');
+
+    // Dead weathered bark
+    expect(speciesToWoodItemId(SPECIES_DEAD_TREE)).toBe('wood_dead');
+    expect(speciesToWoodItemId(SPECIES_MTN_DEAD_CONIFER)).toBe('wood_dead');
+
+    // Fallen logs & stumps
+    expect(resolveLogWoodItemId(true, SPECIES_PINE)).toBe('wood_savanna');
+    expect(resolveLogWoodItemId(false, SPECIES_BIRCH)).toBe('wood_birch');
+    expect(resolveLogWoodItemId(false, SPECIES_BEECH)).toBe('wood_grey');
+    expect(resolveStumpWoodItemId(true, SPECIES_OLD_OAK)).toBe('wood_dead');
+    expect(resolveStumpWoodItemId(false, SPECIES_PINE)).toBe('wood_pine');
+    expect(resolveStumpWoodItemId(false, SPECIES_BEECH)).toBe('wood_grey');
+  });
+});
+
 describe('HotbarState 100-item stacking & overflow across slots 1-9', () => {
-  it('adds picked-up wood into free slots, stacks to 100, overflows into subsequent slots, and round-trips snapshots', () => {
+  it('stacks different wood types independently to 100, reports held wood, and migrates legacy wood snapshots', () => {
     const hb = new HotbarState(0);
     expect(MAX_ITEM_STACK).toBe(100);
     expect(MAX_WOOD_STACK).toBe(100);
 
-    // Slot 0 has 16 torches; wood goes into first free slot (index 1)
-    const r1 = hb.addItem('wood', 12);
+    // Slot 0 has 16 torches -> not holding wood
+    expect(hb.getHeldWoodItem()).toBeNull();
+
+    // Oak goes into first free slot (index 1)
+    const r1 = hb.addItem('wood_oak', 12);
     expect(r1.added).toBe(12);
     expect(r1.touchedSlots).toEqual([1]);
-    expect(hb.slots[1].item).toBe('wood');
+    expect(hb.slots[1].item).toBe('wood_oak');
     expect(hb.slots[1].count).toBe(12);
 
-    // Overflow across slot 1 (cap 100) into slot 2
-    const r2 = hb.addItem('wood', 95);
+    // Overflow oak across slot 1 (cap 100) into slot 2
+    const r2 = hb.addItem('wood_oak', 95);
     expect(r2.added).toBe(95);
     expect(r2.touchedSlots).toEqual([1, 2]);
     expect(hb.slots[1].count).toBe(100);
-    expect(hb.slots[2].item).toBe('wood');
+    expect(hb.slots[2].item).toBe('wood_oak');
     expect(hb.slots[2].count).toBe(7);
-    expect(hb.getItemCount('wood')).toBe(107);
+    expect(hb.getItemCount('wood_oak')).toBe(107);
 
-    // Snapshot round-trip preserves exact slots & stacks
+    // Different wood type (pine) occupies a separate free slot (index 3)
+    const rPine = hb.addItem('wood_pine', 18);
+    expect(rPine.added).toBe(18);
+    expect(rPine.touchedSlots).toEqual([3]);
+    expect(hb.slots[3].item).toBe('wood_pine');
+    expect(hb.slots[3].count).toBe(18);
+    expect(hb.getTotalWoodCount()).toBe(125);
+
+    // Selecting slot 3 reports held wood_pine; selecting slot 1 reports wood_oak
+    hb.selectSlot(3);
+    expect(hb.getHeldWoodItem()).toBe('wood_pine');
+    hb.selectSlot(1);
+    expect(hb.getHeldWoodItem()).toBe('wood_oak');
+
+    // Snapshot round-trip preserves exact slots & wood types
     const snap = hb.getSlotsSnapshot();
     const hb2 = new HotbarState(0);
     hb2.loadSlotsSnapshot(snap);
     expect(hb2.getTorchCount()).toBe(16);
-    expect(hb2.slots[1].item).toBe('wood');
+    expect(hb2.slots[1].item).toBe('wood_oak');
     expect(hb2.slots[1].count).toBe(100);
-    expect(hb2.slots[2].item).toBe('wood');
+    expect(hb2.slots[2].item).toBe('wood_oak');
     expect(hb2.slots[2].count).toBe(7);
+    expect(hb2.slots[3].item).toBe('wood_pine');
+    expect(hb2.slots[3].count).toBe(18);
 
-    // Filling remaining slots caps at 9 * 100 total items (slot 0 reserved by 16 torches)
-    const fill = hb.addItem('wood', 1000);
-    expect(fill.added).toBe(693); // 800 - 107 = 693 remaining capacity in slots 1..8
-    expect(hb.getItemCount('wood')).toBe(800);
-    expect(hb.addItem('wood', 1).added).toBe(0);
+    // Legacy 'wood' snapshot migrates cleanly to 'wood_oak'
+    const hbLegacy = new HotbarState(0);
+    hbLegacy.loadSlotsSnapshot([
+      { index: 0, item: 'torch', count: 10 },
+      { index: 1, item: 'wood', count: 23 },
+    ]);
+    expect(hbLegacy.slots[1].item).toBe('wood_oak');
+    expect(hbLegacy.slots[1].count).toBe(23);
+
+    // Stone stacks independently up to 100 and reports via getHeldHandItem()
+    const rStone = hb.addItem('stone', 5);
+    expect(rStone.added).toBe(5);
+    expect(rStone.touchedSlots).toEqual([4]);
+    hb.selectSlot(4);
+    expect(hb.getHeldWoodItem()).toBeNull();
+    expect(hb.getHeldHandItem()).toBe('stone');
+
+    // Slots 0..4 hold torch(16), oak(100), oak(7), pine(18), stone(5) -> 4 empty slots (5..8) hold 400 birch
+    const fill = hb.addItem('wood_birch', 1000);
+    expect(fill.added).toBe(400);
+    expect(hb.getTotalWoodCount()).toBe(525);
+    expect(hb.addItem('wood_birch', 1).added).toBe(0);
+    // Oak can still top off its own partial slot 2 (93 remaining)
+    expect(hb.addItem('wood_oak', 200).added).toBe(93);
+    // Stone snapshot round-trips cleanly
+    const stoneSnap = hb.getSlotsSnapshot();
+    const hbStone = new HotbarState(0);
+    hbStone.loadSlotsSnapshot(stoneSnap);
+    expect(hbStone.getItemCount('stone')).toBe(5);
   });
 });

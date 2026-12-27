@@ -28,7 +28,11 @@ import { GameClock, type ClockState } from './timeOfDay';
 import { VegetationSystem, type LogCollider, type TrunkCollider, type VegetationCounts } from './vegetation';
 import type { DecodedBakedTree } from '../terrain/bakedTrees';
 import type { TorchRockCollider, TorchStumpCollider, TorchTreeCollider } from './torchPlacement';
-import type { ChoppableLogCollider, ChoppableStumpCollider } from './woodChoppingState';
+import type {
+  ChoppableLogCollider,
+  ChoppableStoneCollider,
+  ChoppableStumpCollider,
+} from './woodChoppingState';
 import { WeatherSystem, type WeatherState } from './weather';
 
 export interface WorldTextures {
@@ -217,6 +221,23 @@ export class WorldManager {
 
   setRemovedWoodKeys(logKeys: ReadonlyArray<string>, stumpKeys: ReadonlyArray<string>): void {
     this.vegetation.setRemovedWoodKeys(logKeys, stumpKeys);
+  }
+
+  collectNearbyChoppableStones(px: number, pz: number, radiusM: number, out: ChoppableStoneCollider[]): void {
+    out.length = 0;
+    this.vegetation.collectNearbyChoppableStones(px, pz, radiusM, out);
+  }
+
+  removeStoneByKey(key: string): boolean {
+    return this.vegetation.removeStoneByKey(key);
+  }
+
+  getRemovedStoneKeys(): string[] {
+    return this.vegetation.getRemovedStoneKeys();
+  }
+
+  setRemovedStoneKeys(stoneKeys: ReadonlyArray<string>): void {
+    this.vegetation.setRemovedStoneKeys(stoneKeys);
   }
 
   setSunnyGlades(sites: ReadonlyArray<SunnyGladeSite>): void {

@@ -12,23 +12,37 @@ import {
   type TorchTreeCollider,
 } from './torchPlacement';
 
+import type { WoodItemId } from './woodTypes';
+
 export const CHOP_REACH_M = 3.6;
-export const CHOP_COOLDOWN_S = 0.34;
+export const CHOP_COOLDOWN_S = 0.58;
 export const CHOP_PROGRESS_RESET_S = 10.0;
 export const CHOP_BAR_HIDE_DELAY_S = 2.6;
 export const WOOD_PICKUP_PULL_RADIUS_M = 2.6;
 export const WOOD_PICKUP_COLLECT_RADIUS_M = 1.05;
 export const WOOD_DROP_MAX_ACTIVE = 128;
 
-export type ChopTargetKind = 'tree' | 'log' | 'stump';
+export type ChopTargetKind = 'tree' | 'log' | 'stump' | 'stone';
+export type DropItemId = WoodItemId | 'stone';
 
 export interface ChoppableLogCollider extends TorchLogCollider {
   key: string;
   lengthM: number;
+  woodItem?: WoodItemId;
 }
 
 export interface ChoppableStumpCollider extends TorchStumpCollider {
   key: string;
+  woodItem?: WoodItemId;
+}
+
+export interface ChoppableStoneCollider {
+  key: string;
+  x: number;
+  baseY: number;
+  z: number;
+  radiusM: number;
+  heightM: number;
 }
 
 export interface ChopTargetHit {
@@ -60,6 +74,8 @@ export interface ChopTargetHit {
   originX: number;
   originY: number;
   originZ: number;
+  /** Wood family dropped by logs/stumps (trees derive from species). */
+  woodItem?: WoodItemId;
 }
 
 export interface ChopDamageResult {
@@ -89,6 +105,11 @@ export function makeStumpKey(x: number, z: number): string {
 /** Deterministic key for a baked tree. */
 export function makeTreeKey(treeId: number): string {
   return `tree:${treeId}`;
+}
+
+/** Deterministic key for a procedural ground stone (matches VegetationSystem removal key). */
+export function makeStoneKey(x: number, z: number): string {
+  return `stone:${Math.round(x * 10)}_${Math.round(z * 10)}`;
 }
 
 /**
@@ -145,12 +166,14 @@ export function computeStumpMaxHp(heightM: number, radiusM: number): number {
 }
 
 export function computeTargetMaxHp(hit: ChopTargetHit): number {
+  if (hit.kind === 'stone') return 1;
   if (hit.kind === 'tree') return computeTreeMaxHp(hit.heightM, hit.radiusM);
   if (hit.kind === 'log') return computeLogMaxHp(hit.lengthM ?? 2.5, hit.radiusM);
   return computeStumpMaxHp(hit.heightM, hit.radiusM);
 }
 
 export function computeTargetDropCount(hit: ChopTargetHit): number {
+  if (hit.kind === 'stone') return 1;
   if (hit.kind === 'tree') return computeTreeDropCount(hit.heightM, hit.radiusM);
   if (hit.kind === 'log') return computeLogDropCount(hit.lengthM ?? 2.5, hit.radiusM);
   return computeStumpDropCount(hit.heightM, hit.radiusM);
@@ -205,7 +228,7 @@ export function computeFallDirectionXZ(
   return { dx: dx * c - dz * s, dz: dx * s + dz * c };
 }
 
-/** Raycasts against nearby trees, fallen logs, and stumps within chop reach. */
+/** Raycasts against nearby trees, fallen logs, stumps, and breakable ground stones within reach. */
 export function raycastChoppableTarget(
   ox: number,
   oy: number,
@@ -217,6 +240,7 @@ export function raycastChoppableTarget(
   logs: ReadonlyArray<ChoppableLogCollider>,
   stumps: ReadonlyArray<ChoppableStumpCollider>,
   reachM = CHOP_REACH_M,
+  stones: ReadonlyArray<ChoppableStoneCollider> = [],
 ): ChopTargetHit | null {
   const dLen = Math.hypot(dirX, dirY, dirZ);
   if (dLen < 1e-6) return null;
@@ -296,6 +320,7 @@ export function raycastChoppableTarget(
         originX: (l.ax + l.bx) * 0.5,
         originY: (l.ay + l.by) * 0.5,
         originZ: (l.az + l.bz) * 0.5,
+        woodItem: l.woodItem ?? 'wood_oak',
       };
     }
   }
@@ -328,6 +353,40 @@ export function raycastChoppableTarget(
         originX: st.x,
         originY: st.baseY,
         originZ: st.z,
+        woodItem: st.woodItem ?? 'wood_oak',
+      };
+    }
+  }
+
+  // 4) Breakable stones on the ground (1-hit pickup, forgiving radius for small cobbles)
+  for (let i = 0; i < stones.length; i++) {
+    const rk = stones[i];
+    const hitR = Math.max(0.28, rk.radiusM * 1.25);
+    const hitH = Math.max(0.32, rk.heightM * 1.15);
+    const hit = rayIntersectCylinder(
+      ox, oy, oz, dx, dy, dz,
+      rk.x, rk.baseY - 0.14, rk.z, hitH + 0.14, hitR,
+      bestDist,
+      true,
+    );
+    if (hit && hit.dist < bestDist) {
+      bestDist = hit.dist;
+      best = {
+        kind: 'stone',
+        key: rk.key,
+        label: 'Stone',
+        dist: hit.dist,
+        x: ox + dx * hit.dist,
+        y: oy + dy * hit.dist,
+        z: oz + dz * hit.dist,
+        nx: hit.nx,
+        ny: hit.ny,
+        nz: hit.nz,
+        heightM: rk.heightM,
+        radiusM: rk.radiusM,
+        originX: rk.x,
+        originY: rk.baseY,
+        originZ: rk.z,
       };
     }
   }

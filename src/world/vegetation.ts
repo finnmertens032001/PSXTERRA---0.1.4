@@ -17,10 +17,13 @@ import type { BlobCaster } from './blobShadows';
 import type { TorchRockCollider, TorchStumpCollider } from './torchPlacement';
 import {
   makeLogKey,
+  makeStoneKey,
   makeStumpKey,
   type ChoppableLogCollider,
+  type ChoppableStoneCollider,
   type ChoppableStumpCollider,
 } from './woodChoppingState';
+import { resolveLogWoodItemId, resolveStumpWoodItemId } from './woodTypes';
 import {
   fitFallenLogToTerrain,
   generateCellInstances,
@@ -262,6 +265,7 @@ interface CachedCell {
   torchRocks: TorchRockCollider[];
   choppableLogs: ChoppableLogCollider[];
   choppableStumps: ChoppableStumpCollider[];
+  choppableStones: ChoppableStoneCollider[];
   treeCount: number;
   undergrowthCount: number;
   stale?: boolean;
@@ -1707,6 +1711,7 @@ export class VegetationSystem {
   private lastPackedCellSig = '';
   private readonly removedLogKeys = new Set<string>();
   private readonly removedStumpKeys = new Set<string>();
+  private readonly removedStoneKeys = new Set<string>();
   private activeCounts: VegetationCounts = { nearTrees: 0, midClumps: 0, undergrowth: 0 };
   private lastPlayerX = Infinity;
   private lastPlayerZ = Infinity;
@@ -2409,6 +2414,7 @@ export class VegetationSystem {
         torchRocks: [],
         choppableLogs: [],
         choppableStumps: [],
+        choppableStones: [],
         treeCount: 0,
         undergrowthCount: 0,
       };
@@ -2564,6 +2570,7 @@ export class VegetationSystem {
     const torchRocks: TorchRockCollider[] = [];
     const choppableLogs: ChoppableLogCollider[] = [];
     const choppableStumps: ChoppableStumpCollider[] = [];
+    const choppableStones: ChoppableStoneCollider[] = [];
 
     let minY = centerH;
     let maxY = centerH;
@@ -2761,6 +2768,7 @@ export class VegetationSystem {
             bz: fit.bz,
             radius: fit.radiusM,
             lengthM: fit.lengthM,
+            woodItem: resolveLogWoodItemId(gk === 'dryLog', inst.species),
           });
           woodAnchors.push({
             x: fit.cx,
@@ -2803,7 +2811,15 @@ export class VegetationSystem {
           for (let k = 0; k < 16; k++) stBucket.push(_m4.elements[k]);
           trunksColl.push({ x: inst.wx, z: inst.wz, radius: stRad * 0.92 });
           torchStumps.push({ x: inst.wx, baseY: h - 0.12, z: inst.wz, heightM: stH, radiusM: stRad * 1.02 });
-          choppableStumps.push({ key: stumpKey, x: inst.wx, baseY: h - 0.12, z: inst.wz, heightM: stH, radiusM: stRad * 1.02 });
+          choppableStumps.push({
+            key: stumpKey,
+            x: inst.wx,
+            baseY: h - 0.12,
+            z: inst.wz,
+            heightM: stH,
+            radiusM: stRad * 1.02,
+            woodItem: resolveStumpWoodItemId(isSnag, inst.species),
+          });
           woodAnchors.push({
             x: inst.wx,
             z: inst.wz,
@@ -2880,6 +2896,12 @@ export class VegetationSystem {
           _scale.set(inst.widthM, gk === 'woodlandMoss' ? inst.heightM : 1.0, inst.widthM);
           _m4.compose(_pos, _quat, _scale);
         } else {
+          if (
+            (gk === 'stone' || gk === 'snowStone' || (gk === 'lichenBoulder' && inst.widthM <= 1.8)) &&
+            this.removedStoneKeys.has(makeStoneKey(inst.wx, inst.wz))
+          ) {
+            continue;
+          }
           const sinkY =
             gk === 'mushroomShelf'
               ? 0.0
@@ -3057,6 +3079,16 @@ export class VegetationSystem {
             radiusM: clamp(inst.widthM * 0.48, 0.22, 1.65),
             heightM: clamp(inst.heightM, 0.25, 2.8),
           });
+          if (gk === 'stone' || gk === 'snowStone' || (gk === 'lichenBoulder' && inst.widthM <= 1.8)) {
+            choppableStones.push({
+              key: makeStoneKey(inst.wx, inst.wz),
+              x: inst.wx,
+              baseY: h,
+              z: inst.wz,
+              radiusM: clamp(inst.widthM * 0.50, 0.22, 1.15),
+              heightM: clamp(inst.heightM, 0.22, 1.45),
+            });
+          }
         } else if (
           gk === 'bush' ||
           gk === 'snowBush' ||
@@ -3214,6 +3246,7 @@ export class VegetationSystem {
       torchRocks,
       choppableLogs,
       choppableStumps,
+      choppableStones,
       treeCount,
       undergrowthCount,
     };
@@ -4304,6 +4337,58 @@ export class VegetationSystem {
     return Array.from(this.removedStumpKeys);
   }
 
+  collectNearbyChoppableStones(px: number, pz: number, radiusM: number, out: ChoppableStoneCollider[]): void {
+    if (!this.cfg.ENABLE_DENSE_FOREST) return;
+    const gx0 = Math.floor((px - radiusM) / NEAR_CELL_M);
+    const gx1 = Math.floor((px + radiusM) / NEAR_CELL_M);
+    const gz0 = Math.floor((pz - radiusM) / NEAR_CELL_M);
+    const gz1 = Math.floor((pz + radiusM) / NEAR_CELL_M);
+    const maxSq = radiusM * radiusM;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = this.nearCells.get(`near:${gx},${gz}`);
+        if (!cell) continue;
+        const list = cell.choppableStones;
+        for (let i = 0; i < list.length; i++) {
+          const rk = list[i];
+          const dx = rk.x - px;
+          const dz = rk.z - pz;
+          if (dx * dx + dz * dz <= maxSq) out.push(rk);
+        }
+      }
+    }
+  }
+
+  removeStoneByKey(key: string): boolean {
+    if (this.removedStoneKeys.has(key)) return false;
+    this.removedStoneKeys.add(key);
+    for (const [cellKey, cell] of this.nearCells.entries()) {
+      for (let i = 0; i < cell.choppableStones.length; i++) {
+        if (cell.choppableStones[i].key === key) {
+          const rebuilt = this.buildCachedCell(cell.cellX, cell.cellZ);
+          if (rebuilt) this.nearCells.set(cellKey, rebuilt);
+          else this.nearCells.delete(cellKey);
+          this.packDirty = true;
+          return true;
+        }
+      }
+    }
+    this.packDirty = true;
+    return true;
+  }
+
+  getRemovedStoneKeys(): string[] {
+    return Array.from(this.removedStoneKeys);
+  }
+
+  setRemovedStoneKeys(stoneKeys: ReadonlyArray<string>): void {
+    this.removedStoneKeys.clear();
+    for (let i = 0; i < stoneKeys.length; i++) {
+      if (typeof stoneKeys[i] === 'string' && stoneKeys[i]) this.removedStoneKeys.add(stoneKeys[i]);
+    }
+    this.invalidateCells();
+  }
+
   setRemovedWoodKeys(logKeys: ReadonlyArray<string>, stumpKeys: ReadonlyArray<string>): void {
     this.removedLogKeys.clear();
     this.removedStumpKeys.clear();
@@ -4323,6 +4408,7 @@ export class VegetationSystem {
     this.mapSeed = 0;
     this.removedLogKeys.clear();
     this.removedStumpKeys.clear();
+    this.removedStoneKeys.clear();
     this.invalidateCells();
     this.activeCounts = { nearTrees: 0, midClumps: 0, undergrowth: 0 };
   }

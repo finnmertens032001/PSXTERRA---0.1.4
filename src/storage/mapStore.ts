@@ -136,6 +136,7 @@ export async function loadMapFromDb(
           data.removedTreeIds = Array.isArray(data.removedTreeIds) ? data.removedTreeIds : [];
           data.removedLogKeys = Array.isArray(data.removedLogKeys) ? data.removedLogKeys : [];
           data.removedStumpKeys = Array.isArray(data.removedStumpKeys) ? data.removedStumpKeys : [];
+          data.removedStoneKeys = Array.isArray(data.removedStoneKeys) ? data.removedStoneKeys : [];
           if (torchState) {
             data.placedTorches = sanitizePlacedTorches(torchState.placedTorches);
             data.torchCount =
