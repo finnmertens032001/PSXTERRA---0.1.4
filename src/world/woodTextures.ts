@@ -68,32 +68,6 @@ function makeBarkTexture(spec: WoodVisualSpec): THREE.CanvasTexture {
         if (isKnot) idx = 0;
         else if (isDash) idx = hash2D(x, y, seed + 223) > 0.45 ? 0 : 1;
         col = ramp[idx];
-      } else if (spec.pattern === 'palm') {
-        // Horizontal ringed fiber bands typical of palm trunks
-        const ringBand = y % 5;
-        const wave = Math.sin(y * 1.25 + hash2D(x, 0, seed + 11) * 0.6) * 0.6;
-        const fine = hash2D(x, y, seed + 613) * 1.4;
-        let idx = Math.floor(((ringBand === 0 ? 0.6 : 2.3) + wave + fine) / 4.4 * ramp.length);
-        if (ringBand === 0 && hash2D(x, y, seed + 911) < 0.55) idx = Math.max(0, idx - 1);
-        idx = Math.max(0, Math.min(ramp.length - 1, idx));
-        col = ramp[idx];
-      } else if (spec.pattern === 'smooth') {
-        // Smooth cool ash-grey bark (Beech, Red Alder, Olive, Aleppo) with faint vertical mottling
-        const colBias = hash2D(Math.floor(x / 2), 0, seed + 251) * 1.1;
-        const mottle = hash2D(Math.floor(x / 2), Math.floor(y / 3), seed + 593) * 1.3;
-        const fine = hash2D(x, y, seed + 811) * 0.7;
-        const isFaintStreak = hash2D(x, Math.floor(y / 4), seed + 971) > 0.90;
-        let idx = isFaintStreak ? 0 : Math.floor(((1.3 + colBias + mottle + fine) / 4.4) * ramp.length);
-        idx = Math.max(0, Math.min(ramp.length - 1, idx));
-        col = ramp[idx];
-      } else if (spec.pattern === 'dry') {
-        // Weathered cracked grey-brown bark with sharp deep fissures
-        const colBias = hash2D(x, 0, seed + 173) * 2.1;
-        const streak = hash2D(x, Math.floor(y / 4), seed + 509) * 1.6;
-        const crack = (x % 6 === 0 && hash2D(x, Math.floor(y / 3), seed + 773) > 0.45);
-        let idx = crack ? 0 : Math.floor(((colBias + streak + hash2D(x, y, seed + 997) * 0.9) / 4.7) * ramp.length);
-        idx = Math.max(0, Math.min(ramp.length - 1, idx));
-        col = ramp[idx];
       } else {
         // Classic Image 3 furrowed vertical wood bark
         const colBias = hash2D(x, 0, seed + 913) * 2.2;
@@ -148,12 +122,6 @@ function makeEndCapTexture(spec: WoodVisualSpec): THREE.CanvasTexture {
       let col: readonly [number, number, number];
       if (rNorm >= 0.87) {
         col = hash2D(x, y, seed + 311) < 0.35 ? spec.barkRamp[0] : spec.barkOuter;
-      } else if (spec.pattern === 'palm') {
-        // Fibrous speckled palm core instead of sharp conifer rings
-        const speck = hash2D(x, y, seed + 677);
-        if (speck > 0.78) col = spec.ringDark;
-        else if (speck > 0.36) col = spec.ringMid;
-        else col = spec.ringLight;
       } else if (rNorm < 0.11) {
         col = spec.pith;
       } else {
@@ -733,8 +701,8 @@ export function makeWoodIconDataUrl(woodId: WoodItemId): string {
     [9, 2, A], [10, 2, M], [11, 2, A],
     [8, 3, A], [9, 3, L], [10, 3, L], [11, 3, M], [12, 3, D],
     [7, 4, A], [8, 4, L], [9, 4, spec.pattern === 'birch' ? D : L], [10, 4, M], [11, 4, spec.pattern === 'birch' ? D : M], [12, 4, A], [13, 4, D],
-    [6, 5, A], [7, 5, M], [8, 5, spec.pattern === 'palm' ? A : M], [9, 5, L], [10, 5, M], [11, 5, M], [12, 5, A], [13, 5, D],
-    [5, 6, A], [6, 6, M], [7, 6, spec.pattern === 'birch' ? D : L], [8, 6, M], [9, 6, A], [10, 6, spec.pattern === 'palm' ? D : M], [11, 6, A], [12, 6, D], [13, 6, D],
+    [6, 5, A], [7, 5, M], [8, 5, M], [9, 5, L], [10, 5, M], [11, 5, M], [12, 5, A], [13, 5, D],
+    [5, 6, A], [6, 6, M], [7, 6, spec.pattern === 'birch' ? D : L], [8, 6, M], [9, 6, A], [10, 6, M], [11, 6, A], [12, 6, D], [13, 6, D],
     [6, 7, M], [7, 7, A], [8, 7, M], [9, 7, M], [10, 7, A], [11, 7, D], [12, 7, D],
     [7, 8, M], [8, 8, spec.pattern === 'birch' ? D : A], [9, 8, M], [10, 8, A], [11, 8, D],
     [8, 9, A], [9, 9, A], [10, 9, D],

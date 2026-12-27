@@ -116,10 +116,12 @@ import { WoodChoppingSystem } from './world/woodChopping';
 import { createWoodTextureLibrary } from './world/woodTextures';
 import { HeldItemSystem } from './world/heldItem';
 import { speciesToWoodItemId, type WoodItemId } from './world/woodTypes';
-import { DEFAULT_INITIAL_TORCHES } from './world/hotbarState';
+import { DEFAULT_INITIAL_TORCHES, isStoneToolItemId } from './world/hotbarState';
 import {
   CHOP_REACH_M,
   ChopProgressTracker,
+  getChopCooldownForItem,
+  getChopDamageForItem,
   raycastChoppableTarget,
   type ChoppableLogCollider,
   type ChoppableStoneCollider,
@@ -1486,14 +1488,23 @@ controls.onMouseAction('secondary', () => {
 });
 
 function performChopHit(): void {
-  if (camUnderwater || !lastChopTarget || !chopTracker.canSwing(elapsed)) return;
+  if (camUnderwater) return;
+  const held = hotbar.state.getHeldHandItem();
+  if (!lastChopTarget) {
+    if (isStoneToolItemId(held)) {
+      heldItem.triggerSwing(held === 'stone_sword' ? 0.24 : 0.26);
+    }
+    return;
+  }
   const hit = lastChopTarget;
+  const cooldownS = getChopCooldownForItem(held, hit.kind);
+  if (!chopTracker.canSwing(elapsed, cooldownS)) return;
 
   // Breakable ground stones break in 1 hit with NO progress bar and drop 1 stone item
   if (hit.kind === 'stone') {
     chopTracker.applyHit(hit, elapsed);
-    chopPunchTimer = 0.09;
-    heldItem.triggerSwing();
+    chopPunchTimer = held === 'stone_pickaxe' ? 0.08 : 0.09;
+    heldItem.triggerSwing(held === 'stone_pickaxe' ? 0.22 : 0.24);
     audio.playStoneBreak();
     woodChopping.spawnHitSplinters(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz, 5, 'stone');
     woodChopping.spawnHitSplinters(hit.x, hit.y + 0.04, hit.z, 0, 1, 0, 2, 'dust');
@@ -1520,9 +1531,10 @@ function performChopHit(): void {
     ? (treeInfo ? speciesToWoodItemId(treeInfo.species) : 'wood_oak')
     : (hit.woodItem ?? 'wood_oak');
 
-  const res = chopTracker.applyHit(hit, elapsed);
-  chopPunchTimer = 0.11;
-  heldItem.triggerSwing();
+  const damage = getChopDamageForItem(held, hit.kind);
+  const res = chopTracker.applyHit(hit, elapsed, damage);
+  chopPunchTimer = held === 'stone_axe' ? 0.08 : 0.11;
+  heldItem.triggerSwing(held === 'stone_axe' ? 0.21 : 0.26);
   audio.playWoodChop();
   woodChopping.spawnHitSplinters(
     hit.x,
@@ -1856,9 +1868,12 @@ function renderWorldFrame(dtSim: number): void {
     );
     chopBar.setReticleHighlight(lastAimEval.aimedTorchId ? 'torch' : lastChopTarget ? 'chop' : 'none');
 
-    // Hold-to-chop: keep swinging smoothly at the bare-hand pace while holding left mouse button
-    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId && lastChopTarget && chopTracker.canSwing(elapsed)) {
-      performChopHit();
+    // Hold-to-chop: swing at the pace of the currently equipped tool (much faster with a Stone Axe)
+    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId && lastChopTarget) {
+      const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), lastChopTarget.kind);
+      if (chopTracker.canSwing(elapsed, heldCooldown)) {
+        performChopHit();
+      }
     }
   } else {
     placedTorches.hidePreview();

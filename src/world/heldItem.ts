@@ -19,8 +19,10 @@ import {
   type PlankItemId,
   type WoodItemId,
 } from './woodTypes';
+import { isStoneToolItemId, type StoneToolItemId } from './hotbarState';
+import { createStoneToolLibrary, type StoneToolLibrary } from './stoneTools';
 
-export type HeldHandItemId = WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone';
+export type HeldHandItemId = WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId;
 
 export interface HeldItemUpdateContext {
   item: HeldHandItemId | null;
@@ -45,6 +47,7 @@ export class HeldItemSystem {
   private readonly floorMesh: THREE.Mesh;
   private readonly stickMesh: THREE.Mesh;
   private readonly stoneMesh: THREE.Mesh;
+  private readonly stoneTools: StoneToolLibrary;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly woodLib: WoodTextureLibrary;
@@ -56,6 +59,7 @@ export class HeldItemSystem {
   private swayY = 0;
   private bobPhase = 0;
   private swingTimer = 0;
+  private swingDuration = 0.22;
 
   constructor(woodLib: WoodTextureLibrary) {
     this.woodLib = woodLib;
@@ -87,8 +91,35 @@ export class HeldItemSystem {
     this.stoneMesh.scale.set(0.92, 0.92, 0.92);
     this.stoneMesh.visible = false;
 
+    this.stoneTools = createStoneToolLibrary();
+    // Single-mesh tools already have -Z = forward edge/tip and +Y = up.
+    // Scale down and pull slightly back/left so the entire handle, painted X-rope, and blade fit cleanly in view.
+    this.stoneTools.swordMesh.scale.setScalar(0.68);
+    this.stoneTools.swordMesh.position.set(0.0, -0.02, 0.0);
+    this.stoneTools.swordMesh.rotation.set(-0.08, 0.30, 0.14);
+    this.stoneTools.swordMesh.visible = false;
+
+    this.stoneTools.axeMesh.scale.setScalar(0.72);
+    this.stoneTools.axeMesh.position.set(0.0, -0.03, 0.0);
+    this.stoneTools.axeMesh.rotation.set(0.10, 0.24, 0.08);
+    this.stoneTools.axeMesh.visible = false;
+
+    this.stoneTools.pickaxeMesh.scale.setScalar(0.72);
+    this.stoneTools.pickaxeMesh.position.set(0.0, -0.03, 0.0);
+    this.stoneTools.pickaxeMesh.rotation.set(0.12, 0.24, 0.08);
+    this.stoneTools.pickaxeMesh.visible = false;
+
     this.body.rotation.set(0.32, 0.88, -0.24);
-    this.body.add(this.logMesh, this.plankMesh, this.floorMesh, this.stickMesh, this.stoneMesh);
+    this.body.add(
+      this.logMesh,
+      this.plankMesh,
+      this.floorMesh,
+      this.stickMesh,
+      this.stoneMesh,
+      this.stoneTools.swordMesh,
+      this.stoneTools.axeMesh,
+      this.stoneTools.pickaxeMesh,
+    );
     this.pivot.add(this.body);
     this.pivot.visible = false;
     this.viewScene.add(this.pivot);
@@ -99,8 +130,9 @@ export class HeldItemSystem {
     this.viewCamera.updateProjectionMatrix();
   }
 
-  triggerSwing(): void {
-    this.swingTimer = 0.22;
+  triggerSwing(durationS = 0.22): void {
+    this.swingDuration = Math.max(0.14, Math.min(0.36, durationS));
+    this.swingTimer = this.swingDuration;
   }
 
   update(ctx: HeldItemUpdateContext): void {
@@ -115,11 +147,20 @@ export class HeldItemSystem {
       this.floorMesh.visible = false;
       this.stickMesh.visible = false;
       this.stoneMesh.visible = false;
+      this.stoneTools.swordMesh.visible = false;
+      this.stoneTools.axeMesh.visible = false;
+      this.stoneTools.pickaxeMesh.visible = false;
 
       if (targetItem === 'stone') {
         this.stoneMesh.visible = true;
       } else if (targetItem === 'stick') {
         this.stickMesh.visible = true;
+      } else if (targetItem === 'stone_sword') {
+        this.stoneTools.swordMesh.visible = true;
+      } else if (targetItem === 'stone_axe') {
+        this.stoneTools.axeMesh.visible = true;
+      } else if (targetItem === 'stone_pickaxe') {
+        this.stoneTools.pickaxeMesh.visible = true;
       } else if (isPlankItemId(targetItem)) {
         this.plankMesh.material = this.woodLib.entries[PLANK_TO_WOOD_ID[targetItem]].plankMat;
         this.plankMesh.visible = true;
@@ -148,6 +189,7 @@ export class HeldItemSystem {
       return;
     }
 
+    const isTool = isStoneToolItemId(this.displayItem);
     const walkFactor = clamp(ctx.moveSpeed / (ctx.sprinting ? 14 : 9), 0, 1.3);
     this.bobPhase += dt * (ctx.sprinting ? 11.5 : 8.2) * Math.max(0.22, walkFactor);
     const bobX = Math.sin(this.bobPhase * 0.5) * (0.014 * walkFactor + 0.0025);
@@ -159,31 +201,56 @@ export class HeldItemSystem {
     this.swayX += (swayTargetX - this.swayX) * swayDamp;
     this.swayY += (swayTargetY - this.swayY) * swayDamp;
 
-    // Subtle crisp chop swing motion when punching/chopping while holding a wood item
+    // Distinct crisp PS1 swing motion for sword slash, axe/pickaxe forward chop, or material tap
     let swingX = 0;
     let swingY = 0;
     let swingZ = 0;
     let swingRotX = 0;
+    let swingRotY = 0;
     let swingRotZ = 0;
     if (this.swingTimer > 0) {
       this.swingTimer = Math.max(0, this.swingTimer - dt);
-      const u = 1 - this.swingTimer / 0.22;
-      const arc = Math.sin(u * Math.PI);
-      swingX = -arc * 0.085;
-      swingY = -arc * 0.055;
-      swingZ = -arc * 0.095;
-      swingRotX = arc * 0.52;
-      swingRotZ = arc * 0.28;
+      const u = 1 - this.swingTimer / this.swingDuration;
+      // Snappy strike forward, smoother recoil back
+      const arc = u < 0.35 ? Math.sin((u / 0.35) * Math.PI * 0.5) : Math.cos(((u - 0.35) / 0.65) * Math.PI * 0.5);
+      if (this.displayItem === 'stone_sword') {
+        swingX = -arc * 0.14;
+        swingY = -arc * 0.07;
+        swingZ = -arc * 0.10;
+        swingRotX = -arc * 0.55;
+        swingRotY = arc * 0.32;
+        swingRotZ = arc * 0.68;
+      } else if (this.displayItem === 'stone_axe' || this.displayItem === 'stone_pickaxe') {
+        swingX = -arc * 0.07;
+        swingY = -arc * 0.06;
+        swingZ = -arc * 0.12;
+        swingRotX = -arc * 0.96;
+        swingRotY = 0;
+        swingRotZ = arc * 0.22;
+      } else {
+        swingX = -arc * 0.085;
+        swingY = -arc * 0.055;
+        swingZ = -arc * 0.095;
+        swingRotX = arc * 0.52;
+        swingRotZ = arc * 0.28;
+      }
     }
 
     const dropY = (1 - this.equipMix) * -0.44;
     const crouchDrop = ctx.crouching ? -0.025 : 0;
+    const baseX = isTool ? 0.25 : 0.30;
+    const baseY = isTool ? -0.18 : -0.25;
+    const baseZ = isTool ? -0.56 : -0.50;
     this.pivot.position.set(
-      0.30 + bobX + this.swayX + swingX,
-      -0.25 + bobY + this.swayY + dropY + crouchDrop + swingY,
-      -0.50 + swingZ,
+      baseX + bobX + this.swayX + swingX,
+      baseY + bobY + this.swayY + dropY + crouchDrop + swingY,
+      baseZ + swingZ,
     );
-    this.body.rotation.set(0.32 + swingRotX, 0.88, -0.24 + swingRotZ);
+    if (isTool) {
+      this.body.rotation.set(swingRotX, swingRotY, swingRotZ);
+    } else {
+      this.body.rotation.set(0.32 + swingRotX, 0.88 + swingRotY, -0.24 + swingRotZ);
+    }
 
     const lvl = clamp(ctx.lightLevel ?? 0.9, 0.16, 1.15);
     this.hemiLight.intensity = 0.88 * lvl;
@@ -201,5 +268,6 @@ export class HeldItemSystem {
 
   dispose(): void {
     this.pivot.visible = false;
+    this.stoneTools.dispose();
   }
 }

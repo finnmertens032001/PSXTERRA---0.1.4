@@ -16,7 +16,19 @@ import {
   type WoodItemId,
 } from './woodTypes';
 
-export type HotbarItemId = 'torch' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone';
+export type StoneToolItemId = 'stone_sword' | 'stone_axe' | 'stone_pickaxe';
+
+export const STONE_TOOL_ITEM_IDS: ReadonlyArray<StoneToolItemId> = [
+  'stone_sword',
+  'stone_axe',
+  'stone_pickaxe',
+];
+
+export function isStoneToolItemId(raw: unknown): raw is StoneToolItemId {
+  return raw === 'stone_sword' || raw === 'stone_axe' || raw === 'stone_pickaxe';
+}
+
+export type HotbarItemId = 'torch' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId;
 
 export interface HotbarSlot {
   /** 0-based index (0..8), displayed as keys 1..9. */
@@ -52,13 +64,23 @@ const ITEM_LABELS: Readonly<Record<HotbarItemId, string>> = {
   ...FLOOR_ITEM_LABELS,
   stick: 'Stick',
   stone: 'Stone',
+  stone_sword: 'Stone Sword',
+  stone_axe: 'Stone Axe',
+  stone_pickaxe: 'Stone Pickaxe',
 };
 
 export function normalizeItemId(raw: unknown): HotbarItemId | null {
   if (raw === 'torch') return 'torch';
   if (raw === 'stone') return 'stone';
   if (raw === 'stick') return 'stick';
-  if (raw === 'wood') return 'wood_oak'; // legacy save migration
+  // Legacy save migrations into the 3 kept wood families (Oak, Spruce/Pine, Birch)
+  if (raw === 'wood' || raw === 'wood_palm' || raw === 'wood_savanna' || raw === 'wood_dead') return 'wood_oak';
+  if (raw === 'wood_grey') return 'wood_birch';
+  if (raw === 'plank_palm' || raw === 'plank_savanna' || raw === 'plank_dead') return 'plank_oak';
+  if (raw === 'plank_grey') return 'plank_birch';
+  if (raw === 'floor_palm' || raw === 'floor_savanna' || raw === 'floor_dead') return 'floor_oak';
+  if (raw === 'floor_grey') return 'floor_birch';
+  if (isStoneToolItemId(raw)) return raw;
   if (isWoodItemId(raw)) return raw;
   if (isPlankItemId(raw)) return raw;
   if (isFloorItemId(raw)) return raw;
@@ -674,8 +696,8 @@ export class HotbarState {
     return isWoodItemId(slot.item) && (slot.count ?? 0) > 0 ? slot.item : null;
   }
 
-  /** Returns the active non-torch hand item (wood, plank, floor, stick, or stone) if selected and count > 0. */
-  getHeldHandItem(): WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | null {
+  /** Returns the active non-torch hand item (wood, plank, floor, stick, stone, or stone tool) if selected and count > 0. */
+  getHeldHandItem(): WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId | null {
     const slot = this.activeSlot;
     if ((slot.count ?? 0) <= 0 || slot.item === null || slot.item === 'torch') return null;
     return slot.item;

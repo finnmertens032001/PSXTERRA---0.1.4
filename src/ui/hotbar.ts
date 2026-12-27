@@ -13,6 +13,11 @@ import {
   makeWoodIconDataUrl,
 } from '../world/woodTextures';
 import {
+  makeStoneAxeIconDataUrl,
+  makeStonePickaxeIconDataUrl,
+  makeStoneSwordIconDataUrl,
+} from '../world/stoneTools';
+import {
   FLOOR_ITEM_IDS,
   FLOOR_TO_WOOD_ID,
   isFloorItemId,
@@ -227,6 +232,9 @@ export class HotbarUI {
   private readonly torchIconUrl: string;
   private readonly stickIconUrl: string;
   private readonly stoneIconUrl: string;
+  private readonly stoneSwordIconUrl: string;
+  private readonly stoneAxeIconUrl: string;
+  private readonly stonePickaxeIconUrl: string;
   private readonly woodIconUrls: Record<WoodItemId, string>;
   private readonly plankIconUrls: Record<PlankItemId, string>;
   private readonly floorIconUrls: Record<FloorItemId, string>;
@@ -245,6 +253,9 @@ export class HotbarUI {
     this.torchIconUrl = makeTorchIconDataUrl();
     this.stickIconUrl = makeStickIconDataUrl();
     this.stoneIconUrl = makeStoneIconDataUrl();
+    this.stoneSwordIconUrl = makeStoneSwordIconDataUrl();
+    this.stoneAxeIconUrl = makeStoneAxeIconDataUrl();
+    this.stonePickaxeIconUrl = makeStonePickaxeIconDataUrl();
     const icons = {} as Record<WoodItemId, string>;
     for (const id of WOOD_ITEM_IDS) {
       icons[id] = makeWoodIconDataUrl(id);
@@ -348,6 +359,9 @@ export class HotbarUI {
     if (item === 'torch') return this.torchIconUrl;
     if (item === 'stick') return this.stickIconUrl;
     if (item === 'stone') return this.stoneIconUrl;
+    if (item === 'stone_sword') return this.stoneSwordIconUrl;
+    if (item === 'stone_axe') return this.stoneAxeIconUrl;
+    if (item === 'stone_pickaxe') return this.stonePickaxeIconUrl;
     if (isWoodItemId(item)) return this.woodIconUrls[item];
     if (isPlankItemId(item)) return this.plankIconUrls[item];
     if (isFloorItemId(item)) return this.floorIconUrls[item];

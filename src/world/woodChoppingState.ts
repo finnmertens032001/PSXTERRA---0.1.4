@@ -15,7 +15,14 @@ import {
 import type { WoodItemId } from './woodTypes';
 
 export const CHOP_REACH_M = 3.6;
-export const CHOP_COOLDOWN_S = 0.58;
+/** Slow, weighty bare-hand chopping cadence so upgrading to a Stone Axe feels substantial. */
+export const CHOP_COOLDOWN_S = 0.92;
+/** Fast crisp swing cadence when chopping wood with a Stone Axe. */
+export const STONE_AXE_CHOP_COOLDOWN_S = 0.42;
+/** Wood damage dealt per hit with a Stone Axe (double bare-hand damage). */
+export const STONE_AXE_WOOD_DAMAGE = 2;
+/** Fast pickup/mining cadence when hitting ground stones with a Stone Pickaxe. */
+export const STONE_PICKAXE_CHOP_COOLDOWN_S = 0.42;
 export const CHOP_PROGRESS_RESET_S = 10.0;
 export const CHOP_BAR_HIDE_DELAY_S = 2.6;
 export const WOOD_PICKUP_PULL_RADIUS_M = 2.6;
@@ -24,6 +31,26 @@ export const WOOD_DROP_MAX_ACTIVE = 128;
 
 export type ChopTargetKind = 'tree' | 'log' | 'stump' | 'stone';
 export type DropItemId = WoodItemId | 'stone';
+
+/** Returns swing cooldown in seconds for the currently held item against the given target kind. */
+export function getChopCooldownForItem(
+  heldItem: string | null | undefined,
+  targetKind: ChopTargetKind = 'tree',
+): number {
+  if (targetKind === 'stone') {
+    return heldItem === 'stone_pickaxe' ? STONE_PICKAXE_CHOP_COOLDOWN_S : CHOP_COOLDOWN_S;
+  }
+  return heldItem === 'stone_axe' ? STONE_AXE_CHOP_COOLDOWN_S : CHOP_COOLDOWN_S;
+}
+
+/** Returns damage per hit for the currently held item against the given target kind. */
+export function getChopDamageForItem(
+  heldItem: string | null | undefined,
+  targetKind: ChopTargetKind = 'tree',
+): number {
+  if (targetKind === 'stone') return 1;
+  return heldItem === 'stone_axe' ? STONE_AXE_WOOD_DAMAGE : 1;
+}
 
 export interface ChoppableLogCollider extends TorchLogCollider {
   key: string;
@@ -416,8 +443,8 @@ export class ChopProgressTracker {
     this.lastHitFeedbackTime = -999;
   }
 
-  canSwing(elapsed: number): boolean {
-    return elapsed - this.lastSwingTime >= CHOP_COOLDOWN_S;
+  canSwing(elapsed: number, cooldownS = CHOP_COOLDOWN_S): boolean {
+    return elapsed - this.lastSwingTime >= cooldownS;
   }
 
   applyHit(hit: ChopTargetHit, elapsed: number, damage = 1): ChopDamageResult {

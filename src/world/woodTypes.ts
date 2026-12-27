@@ -1,40 +1,30 @@
 /**
- * Grouped PS1 wood item types, tree-species mapping, and visual palettes.
+ * Simplified PS1 wood item types, tree-species mapping, and visual palettes.
+ * Keeps ONLY 3 wood families (Oak, Spruce/Pine, Birch) so the hotbar stays clean:
+ *   - Pale / white / light-bark tree variants register as Birch (wood_birch)
+ *   - Spruce / pine / conifer variants register as Spruce/Pine (wood_pine)
+ *   - Oak, broadleaf, and all other tree variants register as Oak (wood_oak)
  * ZERO Three.js or DOM imports so mapping & inventory rules are directly unit-testable.
  */
 
 import {
-  SPECIES_ACACIA,
-  SPECIES_ALDER,
   SPECIES_ALEPPO_PINE,
   SPECIES_ASPEN,
-  SPECIES_AUTUMN_BROADLEAF,
   SPECIES_BAOBAB,
   SPECIES_BEECH,
   SPECIES_BIRCH,
-  SPECIES_BROADLEAF,
-  SPECIES_CANOPY_TREE,
   SPECIES_CONIFER,
-  SPECIES_CORK_OAK,
   SPECIES_CYPRESS,
-  SPECIES_DATE_PALM,
-  SPECIES_DEAD_TREE,
   SPECIES_DOUGLAS_FIR,
   SPECIES_DWARF_PINE,
-  SPECIES_FAN_PALM,
-  SPECIES_HOLM_OAK,
-  SPECIES_JUNGLE_PALM,
   SPECIES_LARCH,
-  SPECIES_MAPLE,
   SPECIES_MTN_DEAD_CONIFER,
   SPECIES_MTN_FIR,
   SPECIES_MTN_PINE,
   SPECIES_MTN_SAPLING,
   SPECIES_MTN_SPRUCE_FULL,
   SPECIES_MTN_SPRUCE_NARROW,
-  SPECIES_OLD_OAK,
   SPECIES_OLIVE_TREE,
-  SPECIES_ORANGE_TREE,
   SPECIES_PINE,
   SPECIES_RED_ALDER,
   SPECIES_SIBERIAN_SPRUCE,
@@ -42,165 +32,87 @@ import {
   SPECIES_UMBRELLA_PINE,
   SPECIES_WESTERN_HEMLOCK,
   SPECIES_WESTERN_REDCEDAR,
-  SPECIES_WILLOW,
   type ForestSpeciesCode,
 } from './forestField';
 
-export type WoodItemId =
-  | 'wood_pine'
-  | 'wood_oak'
-  | 'wood_birch'
-  | 'wood_grey'
-  | 'wood_palm'
-  | 'wood_savanna'
-  | 'wood_dead';
+export type WoodItemId = 'wood_pine' | 'wood_oak' | 'wood_birch';
 
 export const WOOD_ITEM_IDS: ReadonlyArray<WoodItemId> = [
   'wood_pine',
   'wood_oak',
   'wood_birch',
-  'wood_grey',
-  'wood_palm',
-  'wood_savanna',
-  'wood_dead',
 ];
 
 export const WOOD_ITEM_LABELS: Readonly<Record<WoodItemId, string>> = {
-  wood_pine: 'Pine Wood',
+  wood_pine: 'Spruce/Pine Wood',
   wood_oak: 'Oak Wood',
   wood_birch: 'Birch Wood',
-  wood_grey: 'Grey Wood',
-  wood_palm: 'Palm Wood',
-  wood_savanna: 'Tan Wood',
-  wood_dead: 'Dry Wood',
 };
 
-export type PlankItemId =
-  | 'plank_pine'
-  | 'plank_oak'
-  | 'plank_birch'
-  | 'plank_grey'
-  | 'plank_palm'
-  | 'plank_savanna'
-  | 'plank_dead';
+export type PlankItemId = 'plank_pine' | 'plank_oak' | 'plank_birch';
 
 export const PLANK_ITEM_IDS: ReadonlyArray<PlankItemId> = [
   'plank_pine',
   'plank_oak',
   'plank_birch',
-  'plank_grey',
-  'plank_palm',
-  'plank_savanna',
-  'plank_dead',
 ];
 
 export const PLANK_ITEM_LABELS: Readonly<Record<PlankItemId, string>> = {
-  plank_pine: 'Pine Plank',
+  plank_pine: 'Spruce/Pine Plank',
   plank_oak: 'Oak Plank',
   plank_birch: 'Birch Plank',
-  plank_grey: 'Grey Plank',
-  plank_palm: 'Palm Plank',
-  plank_savanna: 'Tan Plank',
-  plank_dead: 'Dry Plank',
 };
 
-export type FloorItemId =
-  | 'floor_pine'
-  | 'floor_oak'
-  | 'floor_birch'
-  | 'floor_grey'
-  | 'floor_palm'
-  | 'floor_savanna'
-  | 'floor_dead';
+export type FloorItemId = 'floor_pine' | 'floor_oak' | 'floor_birch';
 
 export const FLOOR_ITEM_IDS: ReadonlyArray<FloorItemId> = [
   'floor_pine',
   'floor_oak',
   'floor_birch',
-  'floor_grey',
-  'floor_palm',
-  'floor_savanna',
-  'floor_dead',
 ];
 
 export const FLOOR_ITEM_LABELS: Readonly<Record<FloorItemId, string>> = {
-  floor_pine: 'Pine Floor',
+  floor_pine: 'Spruce/Pine Floor',
   floor_oak: 'Oak Floor',
   floor_birch: 'Birch Floor',
-  floor_grey: 'Grey Floor',
-  floor_palm: 'Palm Floor',
-  floor_savanna: 'Tan Floor',
-  floor_dead: 'Dry Floor',
 };
 
 export const WOOD_TO_PLANK_ID: Readonly<Record<WoodItemId, PlankItemId>> = {
   wood_pine: 'plank_pine',
   wood_oak: 'plank_oak',
   wood_birch: 'plank_birch',
-  wood_grey: 'plank_grey',
-  wood_palm: 'plank_palm',
-  wood_savanna: 'plank_savanna',
-  wood_dead: 'plank_dead',
 };
 
 export const PLANK_TO_WOOD_ID: Readonly<Record<PlankItemId, WoodItemId>> = {
   plank_pine: 'wood_pine',
   plank_oak: 'wood_oak',
   plank_birch: 'wood_birch',
-  plank_grey: 'wood_grey',
-  plank_palm: 'wood_palm',
-  plank_savanna: 'wood_savanna',
-  plank_dead: 'wood_dead',
 };
 
 export const PLANK_TO_FLOOR_ID: Readonly<Record<PlankItemId, FloorItemId>> = {
   plank_pine: 'floor_pine',
   plank_oak: 'floor_oak',
   plank_birch: 'floor_birch',
-  plank_grey: 'floor_grey',
-  plank_palm: 'floor_palm',
-  plank_savanna: 'floor_savanna',
-  plank_dead: 'floor_dead',
 };
 
 export const FLOOR_TO_WOOD_ID: Readonly<Record<FloorItemId, WoodItemId>> = {
   floor_pine: 'wood_pine',
   floor_oak: 'wood_oak',
   floor_birch: 'wood_birch',
-  floor_grey: 'wood_grey',
-  floor_palm: 'wood_palm',
-  floor_savanna: 'wood_savanna',
-  floor_dead: 'wood_dead',
 };
 
 export function isPlankItemId(value: unknown): value is PlankItemId {
-  return (
-    value === 'plank_pine' ||
-    value === 'plank_oak' ||
-    value === 'plank_birch' ||
-    value === 'plank_grey' ||
-    value === 'plank_palm' ||
-    value === 'plank_savanna' ||
-    value === 'plank_dead'
-  );
+  return value === 'plank_pine' || value === 'plank_oak' || value === 'plank_birch';
 }
 
 export function isFloorItemId(value: unknown): value is FloorItemId {
-  return (
-    value === 'floor_pine' ||
-    value === 'floor_oak' ||
-    value === 'floor_birch' ||
-    value === 'floor_grey' ||
-    value === 'floor_palm' ||
-    value === 'floor_savanna' ||
-    value === 'floor_dead'
-  );
+  return value === 'floor_pine' || value === 'floor_oak' || value === 'floor_birch';
 }
 
 export interface WoodVisualSpec {
   id: WoodItemId;
   label: string;
-  pattern: 'furrowed' | 'birch' | 'smooth' | 'palm' | 'dry';
+  pattern: 'furrowed' | 'birch';
   /** 7-tone dark-to-light bark ramp (RGB 0..255). */
   barkRamp: ReadonlyArray<readonly [number, number, number]>;
   /** End-cap concentric ring colors. */
@@ -225,7 +137,7 @@ export interface WoodVisualSpec {
 export const WOOD_VISUAL_SPECS: Readonly<Record<WoodItemId, WoodVisualSpec>> = {
   wood_pine: {
     id: 'wood_pine',
-    label: 'Pine Wood',
+    label: 'Spruce/Pine Wood',
     pattern: 'furrowed',
     barkRamp: [
       [40, 25, 17],
@@ -307,206 +219,51 @@ export const WOOD_VISUAL_SPECS: Readonly<Record<WoodItemId, WoodVisualSpec>> = {
     iconRingDark: '#9e8260',
     iconRingLight: '#d8c49e',
   },
-  wood_grey: {
-    id: 'wood_grey',
-    label: 'Grey Wood',
-    pattern: 'smooth',
-    barkRamp: [
-      [58, 56, 52],
-      [78, 76, 70],
-      [98, 95, 89],
-      [118, 114, 108],
-      [136, 132, 125],
-      [152, 148, 140],
-      [108, 104, 98],
-    ],
-    barkOuter: [98, 94, 88],
-    ringDark: [130, 122, 108],
-    ringMid: [164, 155, 138],
-    ringLight: [192, 184, 166],
-    pith: [118, 110, 96],
-    splinterDarkHex: 0x6f6c66,
-    splinterLightHex: 0xc2baa8,
-    iconBarkDark: '#484642',
-    iconBarkMid: '#8a867e',
-    iconBarkLight: '#b0aba2',
-    iconBarkAccent: '#66635e',
-    iconRingOuter: '#6e6a64',
-    iconRingDark: '#8c8374',
-    iconRingLight: '#c8bfa9',
-  },
-  wood_palm: {
-    id: 'wood_palm',
-    label: 'Palm Wood',
-    pattern: 'palm',
-    barkRamp: [
-      [58, 43, 28],
-      [82, 62, 40],
-      [104, 80, 52],
-      [126, 98, 64],
-      [144, 114, 76],
-      [162, 130, 88],
-      [94, 72, 46],
-    ],
-    barkOuter: [94, 70, 44],
-    ringDark: [122, 92, 56],
-    ringMid: [164, 130, 84],
-    ringLight: [194, 162, 110],
-    pith: [130, 96, 58],
-    splinterDarkHex: 0x7c5e3a,
-    splinterLightHex: 0xc8a46e,
-    iconBarkDark: '#4a3622',
-    iconBarkMid: '#7d603f',
-    iconBarkLight: '#a68255',
-    iconBarkAccent: '#5c442c',
-    iconRingOuter: '#5f462c',
-    iconRingDark: '#8c663c',
-    iconRingLight: '#c8a670',
-  },
-  wood_savanna: {
-    id: 'wood_savanna',
-    label: 'Tan Wood',
-    pattern: 'furrowed',
-    barkRamp: [
-      [58, 44, 34],
-      [82, 64, 48],
-      [108, 84, 62],
-      [130, 102, 76],
-      [148, 118, 88],
-      [164, 132, 100],
-      [96, 76, 56],
-    ],
-    barkOuter: [96, 74, 54],
-    ringDark: [138, 104, 72],
-    ringMid: [176, 140, 102],
-    ringLight: [204, 172, 132],
-    pith: [122, 90, 62],
-    splinterDarkHex: 0x7c6048,
-    splinterLightHex: 0xcfb08a,
-    iconBarkDark: '#473628',
-    iconBarkMid: '#8a6b50',
-    iconBarkLight: '#b38d6a',
-    iconBarkAccent: '#664e39',
-    iconRingOuter: '#664d38',
-    iconRingDark: '#9e7652',
-    iconRingLight: '#d4b38c',
-  },
-  wood_dead: {
-    id: 'wood_dead',
-    label: 'Dry Wood',
-    pattern: 'dry',
-    barkRamp: [
-      [38, 35, 32],
-      [58, 53, 47],
-      [78, 72, 64],
-      [98, 90, 80],
-      [116, 106, 94],
-      [134, 123, 109],
-      [68, 62, 56],
-    ],
-    barkOuter: [72, 66, 58],
-    ringDark: [96, 86, 72],
-    ringMid: [128, 116, 98],
-    ringLight: [154, 141, 120],
-    pith: [82, 72, 60],
-    splinterDarkHex: 0x5c554c,
-    splinterLightHex: 0x9e907a,
-    iconBarkDark: '#302c28',
-    iconBarkMid: '#645c52',
-    iconBarkLight: '#887c6e',
-    iconBarkAccent: '#48423a',
-    iconRingOuter: '#48423a',
-    iconRingDark: '#6f6454',
-    iconRingLight: '#a2947e',
-  },
 };
 
 export function isWoodItemId(value: unknown): value is WoodItemId {
-  return (
-    value === 'wood_pine' ||
-    value === 'wood_oak' ||
-    value === 'wood_birch' ||
-    value === 'wood_grey' ||
-    value === 'wood_palm' ||
-    value === 'wood_savanna' ||
-    value === 'wood_dead'
-  );
+  return value === 'wood_pine' || value === 'wood_oak' || value === 'wood_birch';
 }
 
 /**
- * Maps all 39 tree species by their ACTUAL rendered bark RGB palette
- * (audited directly against src/textures/*):
- *   - White/cream speckled bark (Birch, Aspen)           -> wood_birch
- *   - Smooth pale silver/ash-grey bark (Beech, Red Alder,
- *     Olive, Aleppo Pine)                                -> wood_grey
- *   - Warm reddish-amber bark (Pine, Umbrella Pine,
- *     Douglas Fir, Redcedar, Larch)                      -> wood_pine
- *   - Warm golden-tan ringed bark (Date/Fan/Jungle Palm) -> wood_palm
- *   - Warm pale tan/ochre bark (Baobab, Cork Oak)        -> wood_savanna
- *   - Weathered desaturated dead bark (Dead Tree, Snag)  -> wood_dead
- *   - Classic dark/medium brown bark (Oak, Maple, Alder,
- *     Willow, Spruce, Hemlock, Fir, Acacia, Holm Oak...) -> wood_oak
+ * Maps all 39 tree species into only 3 wood item families:
+ *   - Pale/white/light-bark variants (Birch, Aspen, Beech, Red Alder, Olive, Aleppo Pine, Baobab) -> wood_birch
+ *   - Spruce/pine/conifer variants -> wood_pine
+ *   - Oak, broadleaf, and all other tree variants -> wood_oak
  */
 export function speciesToWoodItemId(species: ForestSpeciesCode): WoodItemId {
   switch (species) {
-    // Bright white/cream papery bark
+    // Pale / white / light-bark variants registered as birch
     case SPECIES_BIRCH:
     case SPECIES_ASPEN:
-      return 'wood_birch';
-
-    // Cool pale/silver-grey bark
     case SPECIES_BEECH:
     case SPECIES_RED_ALDER:
     case SPECIES_OLIVE_TREE:
     case SPECIES_ALEPPO_PINE:
-      return 'wood_grey';
-
-    // Dead & weathered dry timber
-    case SPECIES_DEAD_TREE:
-    case SPECIES_MTN_DEAD_CONIFER:
-      return 'wood_dead';
-
-    // Ringed fibrous golden-tan palm trunks
-    case SPECIES_DATE_PALM:
-    case SPECIES_FAN_PALM:
-    case SPECIES_JUNGLE_PALM:
-      return 'wood_palm';
-
-    // Warm pale ochre/tan bark
     case SPECIES_BAOBAB:
-    case SPECIES_CORK_OAK:
-      return 'wood_savanna';
+      return 'wood_birch';
 
-    // Reddish-amber conifer/pine bark
+    // Spruce / pine / conifer variants
+    case SPECIES_CONIFER:
     case SPECIES_PINE:
     case SPECIES_DWARF_PINE:
     case SPECIES_MTN_PINE:
     case SPECIES_MTN_SAPLING:
+    case SPECIES_MTN_SPRUCE_NARROW:
+    case SPECIES_MTN_SPRUCE_FULL:
+    case SPECIES_MTN_FIR:
+    case SPECIES_MTN_DEAD_CONIFER:
     case SPECIES_LARCH:
     case SPECIES_UMBRELLA_PINE:
     case SPECIES_DOUGLAS_FIR:
     case SPECIES_WESTERN_REDCEDAR:
-      return 'wood_pine';
-
-    // Dark/medium brown furrowed bark
-    case SPECIES_CONIFER:
-    case SPECIES_MTN_SPRUCE_NARROW:
-    case SPECIES_MTN_SPRUCE_FULL:
-    case SPECIES_MTN_FIR:
     case SPECIES_WESTERN_HEMLOCK:
     case SPECIES_SITKA_SPRUCE:
     case SPECIES_SIBERIAN_SPRUCE:
-    case SPECIES_BROADLEAF:
-    case SPECIES_WILLOW:
-    case SPECIES_AUTUMN_BROADLEAF:
-    case SPECIES_MAPLE:
-    case SPECIES_ALDER:
-    case SPECIES_OLD_OAK:
-    case SPECIES_HOLM_OAK:
-    case SPECIES_ORANGE_TREE:
-    case SPECIES_CANOPY_TREE:
-    case SPECIES_ACACIA:
     case SPECIES_CYPRESS:
+      return 'wood_pine';
+
+    // Oak, broadleaf, and all remaining variants
     default:
       return 'wood_oak';
   }
@@ -514,12 +271,12 @@ export function speciesToWoodItemId(species: ForestSpeciesCode): WoodItemId {
 
 /** Chooses matching wood family for procedural fallen logs. */
 export function resolveLogWoodItemId(isDryLog: boolean, species: ForestSpeciesCode): WoodItemId {
-  if (isDryLog) return 'wood_savanna';
+  if (isDryLog) return 'wood_oak';
   return speciesToWoodItemId(species);
 }
 
 /** Chooses matching wood family for procedural tree stumps & snags. */
 export function resolveStumpWoodItemId(isSnag: boolean, species: ForestSpeciesCode): WoodItemId {
-  if (isSnag) return 'wood_dead';
+  if (isSnag) return 'wood_oak';
   return speciesToWoodItemId(species);
 }

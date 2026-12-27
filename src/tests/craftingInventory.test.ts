@@ -64,12 +64,13 @@ describe('Backpack inventory & slot transfers', () => {
 });
 
 describe('Crafting recipes (exact user list only)', () => {
-  it('contains only 7 plank recipes, 1 stick recipe, and 7 wooden floor recipes', () => {
-    expect(CRAFTING_RECIPES.length).toBe(15);
+  it('contains 3 plank recipes, 1 stick recipe, 3 wooden floor recipes, and 3 stone tool recipes', () => {
+    expect(CRAFTING_RECIPES.length).toBe(10);
     expect(CRAFTING_RECIPES.some((r) => r.outputItem === 'torch')).toBe(false);
-    expect(CRAFTING_RECIPES.filter((r) => r.category === 'plank').length).toBe(7);
+    expect(CRAFTING_RECIPES.filter((r) => r.category === 'plank').length).toBe(3);
     expect(CRAFTING_RECIPES.filter((r) => r.category === 'stick').length).toBe(1);
-    expect(CRAFTING_RECIPES.filter((r) => r.category === 'floor').length).toBe(7);
+    expect(CRAFTING_RECIPES.filter((r) => r.category === 'floor').length).toBe(3);
+    expect(CRAFTING_RECIPES.filter((r) => r.category === 'tool').length).toBe(3);
   });
 
   it('crafts 1 wood into 5 matching planks for every tree color', () => {
@@ -129,6 +130,45 @@ describe('Crafting recipes (exact user list only)', () => {
       expect(state.getInventoryItemCount(plankId)).toBe(2);
       expect(state.getInventoryItemCount(floorId)).toBe(1);
       expect(canCraftRecipe(state, recipe)).toBe(false);
+    }
+  });
+
+  it('crafts stone sword (1 stick + 2 stones), stone axe (1 stick + 3 stones), and stone pickaxe (1 stick + 3 stones)', () => {
+    const specs = [
+      { id: 'stone_sword' as const, stones: 2 },
+      { id: 'stone_axe' as const, stones: 3 },
+      { id: 'stone_pickaxe' as const, stones: 3 },
+    ];
+
+    for (const spec of specs) {
+      const recipe = CRAFTING_RECIPES.find((r) => r.outputItem === spec.id)!;
+      expect(recipe).toBeDefined();
+      expect(recipe.category).toBe('tool');
+      expect(recipe.outputCount).toBe(1);
+      expect(recipe.ingredients).toEqual([
+        { kind: 'stick', label: 'Stick', count: 1 },
+        { kind: 'stone', label: 'Stone', count: spec.stones },
+      ]);
+
+      const state = new HotbarState(0, 0);
+      state.addItem('stick', 1);
+      state.addItem('stone', spec.stones - 1);
+      expect(canCraftRecipe(state, recipe)).toBe(false);
+
+      state.addItem('stone', 1);
+      expect(canCraftRecipe(state, recipe)).toBe(true);
+      const res = craftRecipe(state, recipe, 1);
+      expect(res.ok).toBe(true);
+      expect(res.craftedCount).toBe(1);
+      expect(state.getInventoryItemCount('stick')).toBe(0);
+      expect(state.getInventoryItemCount('stone')).toBe(0);
+      expect(state.getInventoryItemCount(spec.id)).toBe(1);
+
+      // Snapshot round-trip preserves stone tool
+      const snap = state.getSlotsSnapshot();
+      const loaded = new HotbarState(0, 0);
+      loaded.loadSlotsSnapshot(snap);
+      expect(loaded.getInventoryItemCount(spec.id)).toBe(1);
     }
   });
 });

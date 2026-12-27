@@ -19,7 +19,7 @@ import {
 } from './woodTypes';
 
 export type IngredientKind = HotbarItemId | 'any_wood' | 'any_plank';
-export type RecipeCategory = 'plank' | 'stick' | 'floor';
+export type RecipeCategory = 'plank' | 'stick' | 'floor' | 'tool';
 
 export interface CraftingIngredient {
   kind: IngredientKind;
@@ -69,10 +69,47 @@ const FLOOR_RECIPES: CraftingRecipe[] = PLANK_ITEM_IDS.map((plankId) => {
   };
 });
 
+const STONE_TOOL_RECIPES: CraftingRecipe[] = [
+  {
+    id: 'craft_stone_sword',
+    category: 'tool',
+    title: 'Stone Sword',
+    outputItem: 'stone_sword',
+    outputCount: 1,
+    ingredients: [
+      { kind: 'stick', label: 'Stick', count: 1 },
+      { kind: 'stone', label: 'Stone', count: 2 },
+    ],
+  },
+  {
+    id: 'craft_stone_axe',
+    category: 'tool',
+    title: 'Stone Axe',
+    outputItem: 'stone_axe',
+    outputCount: 1,
+    ingredients: [
+      { kind: 'stick', label: 'Stick', count: 1 },
+      { kind: 'stone', label: 'Stone', count: 3 },
+    ],
+  },
+  {
+    id: 'craft_stone_pickaxe',
+    category: 'tool',
+    title: 'Stone Pickaxe',
+    outputItem: 'stone_pickaxe',
+    outputCount: 1,
+    ingredients: [
+      { kind: 'stick', label: 'Stick', count: 1 },
+      { kind: 'stone', label: 'Stone', count: 3 },
+    ],
+  },
+];
+
 export const CRAFTING_RECIPES: ReadonlyArray<CraftingRecipe> = [
   ...PLANK_RECIPES,
   STICK_RECIPE,
   ...FLOOR_RECIPES,
+  ...STONE_TOOL_RECIPES,
 ];
 
 export function getIngredientHaveCount(state: HotbarState, ing: CraftingIngredient): number {

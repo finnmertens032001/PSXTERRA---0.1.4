@@ -65,6 +65,7 @@ export class InventoryPanel {
   private readonly woodTotalEl: HTMLSpanElement;
   private readonly plankTotalEl: HTMLSpanElement;
   private readonly stickTotalEl: HTMLSpanElement;
+  private readonly stoneTotalEl: HTMLSpanElement;
   private readonly floorTotalEl: HTMLSpanElement;
   private readonly inspectLabelEl: HTMLSpanElement;
   private readonly inspectHintEl: HTMLSpanElement;
@@ -149,8 +150,9 @@ export class InventoryPanel {
     this.woodTotalEl = this.createResourcePill('wood_oak', '0', 'Wood');
     this.plankTotalEl = this.createResourcePill('plank_oak', '0', 'Planks');
     this.stickTotalEl = this.createResourcePill('stick', '0', 'Sticks');
+    this.stoneTotalEl = this.createResourcePill('stone', '0', 'Stone');
     this.floorTotalEl = this.createResourcePill('floor_oak', '0', 'Floors');
-    invSummary.append(this.woodTotalEl, this.plankTotalEl, this.stickTotalEl, this.floorTotalEl);
+    invSummary.append(this.woodTotalEl, this.plankTotalEl, this.stickTotalEl, this.stoneTotalEl, this.floorTotalEl);
     invHead.append(invTitle, invSummary);
     invCol.appendChild(invHead);
 
@@ -213,12 +215,13 @@ export class InventoryPanel {
 
     // Compact category filter row
     const filterRow = document.createElement('div');
-    filterRow.className = 'grid grid-cols-4 gap-1';
+    filterRow.className = 'grid grid-cols-5 gap-1';
     const filters: ReadonlyArray<{ id: RecipeFilter; label: string }> = [
       { id: 'all', label: 'All' },
       { id: 'plank', label: 'Planks' },
       { id: 'stick', label: 'Sticks' },
       { id: 'floor', label: 'Floors' },
+      { id: 'tool', label: 'Tools' },
     ];
     for (const f of filters) {
       const btn = createAqButton(f.label, {
@@ -579,6 +582,7 @@ export class InventoryPanel {
     setPillCount(this.woodTotalEl, this.state.getInventoryTotalWoodCount());
     setPillCount(this.plankTotalEl, this.state.getInventoryTotalPlankCount());
     setPillCount(this.stickTotalEl, this.state.getInventoryItemCount('stick'));
+    setPillCount(this.stoneTotalEl, this.state.getInventoryItemCount('stone'));
     setPillCount(this.floorTotalEl, this.state.getInventoryTotalFloorCount());
 
     for (const r of this.recipeRefs) {
