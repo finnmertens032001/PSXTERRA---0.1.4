@@ -56,6 +56,17 @@ import {
 import { computeOasisPalmLeanRad } from './oasisBiome';
 import { buildCrossedTreeCardGeometry } from './treeGeometry';
 import {
+  getDroppedItemPhysicsSpec,
+  resolveItemItemCollision,
+  resolveItemLogCollision,
+  resolveItemTreeCollision,
+  stepDroppedItemBody,
+  wakeItemBody,
+  type DroppedItemBody,
+  type PhysicalLogBody,
+  type PhysicsCylinderObstacle,
+} from './physicsState';
+import {
   computeFallDirectionXZ,
   computeTreeFallDurationS,
   evaluateTreeFallCurve,
@@ -111,23 +122,8 @@ interface WoodDropSlot {
   mesh: THREE.Mesh;
   shadow: THREE.Mesh;
   baseShadowScale: number;
-  woodItem: DropItemId;
-  x: number;
-  y: number;
-  z: number;
-  groundY: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  spinY: number;
-  tumbleX: number;
-  tumbleZ: number;
-  rotY: number;
-  rotX: number;
-  rotZ: number;
-  settled: boolean;
+  body: DroppedItemBody;
   age: number;
-  hoverPhase: number;
   pullRejectCooldown: number;
 }
 
@@ -147,8 +143,8 @@ interface SplinterParticle {
   active: boolean;
 }
 
-const DROP_REST_OFFSET_M = 0.21;
-const GRAVITY_MPS2 = 15.8;
+const ITEM_PHYSICS_SUBSTEPS = 2;
+const ITEM_SOLVER_ITERS = 3;
 const MAX_SPLINTERS = 84;
 const MAX_FALLING_TREES = 8;
 
@@ -407,8 +403,10 @@ export class WoodChoppingSystem {
 
     // Pre-allocate wood drop mesh & shadow slots sharing one shadow material
     const defaultMats = woodLib.entries.wood_oak.materials;
+    const defaultSpec = getDroppedItemPhysicsSpec('wood_oak');
     for (let i = 0; i < WOOD_DROP_MAX_ACTIVE; i++) {
       const mesh = new THREE.Mesh(woodLib.logGeo, defaultMats);
+      mesh.rotation.order = 'YXZ';
       mesh.visible = false;
       mesh.frustumCulled = false;
       const shadow = new THREE.Mesh(this.shadowGeo, this.sharedShadowMat);
@@ -420,23 +418,29 @@ export class WoodChoppingSystem {
         mesh,
         shadow,
         baseShadowScale: 1,
-        woodItem: 'wood_oak',
-        x: 0,
-        y: 0,
-        z: 0,
-        groundY: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        spinY: 1.2,
-        tumbleX: 0,
-        tumbleZ: 0,
-        rotY: 0,
-        rotX: 0,
-        rotZ: 0,
-        settled: false,
+        body: {
+          active: false,
+          woodItem: 'wood_oak',
+          x: 0,
+          y: 0,
+          z: 0,
+          groundY: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          wx: 0,
+          wy: 0,
+          wz: 0,
+          rotX: 0,
+          rotY: 0,
+          rotZ: 0,
+          spec: defaultSpec,
+          grounded: false,
+          inWater: false,
+          sleeping: true,
+          sleepTimer: 0,
+        },
         age: 0,
-        hoverPhase: 0,
         pullRejectCooldown: 0,
       });
     }
@@ -660,15 +664,40 @@ export class WoodChoppingSystem {
     woodItem: DropItemId = 'wood_oak',
   ): void {
     const n = Math.max(1, Math.round(count));
+    const spec = getDroppedItemPhysicsSpec(woodItem);
+    // Light items (sticks/stones) pop slightly more energetically than heavy cut wood logs
+    const massImpulseScale = Math.min(1.25, Math.max(0.55, Math.pow(8.0 / Math.max(0.4, spec.massKg), 0.18)));
+    const minSpacing = spec.radiusM * 2.4 + 0.18;
+    const placed: Array<{ x: number; z: number }> = [];
+
     for (let i = 0; i < n; i++) {
       const t = n === 1 ? 0.5 : (i + 0.25 + Math.random() * 0.5) / n;
-      const sx = ax + (bx - ax) * t + (Math.random() - 0.5) * 0.35;
-      const sz = az + (bz - az) * t + (Math.random() - 0.5) * 0.35;
+      let sx = ax + (bx - ax) * t + (Math.random() - 0.5) * 0.55;
+      let sz = az + (bz - az) * t + (Math.random() - 0.5) * 0.55;
+      // Nudge apart at spawn so bursts never begin strictly overlapping
+      for (let attempt = 0; attempt < 5; attempt++) {
+        let tooClose = false;
+        for (let p = 0; p < placed.length; p++) {
+          const dx = sx - placed[p].x;
+          const dz = sz - placed[p].z;
+          if (dx * dx + dz * dz < minSpacing * minSpacing) {
+            tooClose = true;
+            const ang = (attempt + 1) * 1.618 * Math.PI + i * 0.7;
+            sx += Math.cos(ang) * minSpacing * 0.65;
+            sz += Math.sin(ang) * minSpacing * 0.65;
+            break;
+          }
+        }
+        if (!tooClose) break;
+      }
+      placed.push({ x: sx, z: sz });
+
       const groundY = this.sampler.heightAt(sx, sz) ?? (ay + (by - ay) * t);
-      const sy = Math.max(groundY + 0.36, ay + (by - ay) * t + 0.30);
+      const sy = Math.max(groundY + spec.radiusM + 0.22, ay + (by - ay) * t + 0.28 + (i % 3) * 0.12);
 
       const angle = Math.random() * Math.PI * 2;
-      const spd = 0.7 + Math.random() * 1.3;
+      const spd = (0.7 + Math.random() * 1.35) * massImpulseScale;
+      const vy = (1.6 + Math.random() * 1.65) * massImpulseScale;
       this.activateDropSlot(
         woodItem,
         sx,
@@ -676,7 +705,7 @@ export class WoodChoppingSystem {
         sz,
         groundY,
         Math.cos(angle) * spd,
-        2.0 + Math.random() * 1.9,
+        vy,
         Math.sin(angle) * spd,
       );
     }
@@ -701,7 +730,7 @@ export class WoodChoppingSystem {
         slot = d;
         break;
       }
-      if (d.settled && d.age > oldestAge) {
+      if (d.body.sleeping && d.age > oldestAge) {
         oldestAge = d.age;
         oldestFallback = d;
       } else if (oldestAge < 0 && d.age > oldestFallback.age) {
@@ -709,26 +738,36 @@ export class WoodChoppingSystem {
       }
     }
     const d = slot ?? oldestFallback;
+    const spec = getDroppedItemPhysicsSpec(woodItem);
+    const spinScale = Math.min(1.4, Math.max(0.45, Math.sqrt(6.0 / Math.max(0.4, spec.massKg))));
+    const initRotX = 0;
+    const initRotY = Math.random() * Math.PI * 2;
+    const initRotZ = woodItem === 'stick' ? Math.PI * 0.5 : 0;
 
     d.active = true;
-    d.woodItem = woodItem;
-    d.x = x;
-    d.y = y;
-    d.z = z;
-    d.groundY = groundY;
-    d.vx = vx;
-    d.vy = vy;
-    d.vz = vz;
-    d.spinY = 1.05 + Math.random() * 0.45;
-    d.tumbleX = (Math.random() - 0.5) * 6.5;
-    d.tumbleZ = (Math.random() - 0.5) * 6.5;
-    d.rotY = Math.random() * Math.PI * 2;
-    d.rotX = 0.18;
-    d.rotZ = 0.08;
-    d.settled = false;
     d.age = 0;
-    d.hoverPhase = Math.random() * Math.PI * 2;
     d.pullRejectCooldown = 0;
+
+    const b = d.body;
+    b.active = true;
+    b.woodItem = woodItem;
+    b.spec = spec;
+    b.x = x;
+    b.y = y;
+    b.z = z;
+    b.groundY = groundY;
+    b.vx = vx;
+    b.vy = vy;
+    b.vz = vz;
+    b.wx = (Math.random() - 0.5) * 4.5 * spinScale;
+    b.wy = (Math.random() - 0.5) * 3.0 * spinScale;
+    b.wz = woodItem === 'stone' ? (Math.random() - 0.5) * 5.0 * spinScale : (Math.random() - 0.5) * 1.2 * spinScale;
+    b.rotX = initRotX;
+    b.rotY = initRotY;
+    b.rotZ = initRotZ;
+    b.grounded = false;
+    b.inWater = false;
+    wakeItemBody(b);
 
     if (woodItem === 'stone') {
       d.mesh.geometry = this.woodLib.stoneGeo;
@@ -744,23 +783,27 @@ export class WoodChoppingSystem {
       d.baseShadowScale = 1.0;
     }
     d.mesh.position.set(x, y, z);
-    d.mesh.rotation.set(d.rotX, d.rotY, d.rotZ);
+    d.mesh.rotation.set(b.rotX, b.rotY, b.rotZ, 'YXZ');
     d.mesh.visible = true;
 
     d.shadow.position.set(x, groundY + 0.035, z);
-    d.shadow.scale.setScalar(d.baseShadowScale);
+    d.shadow.scale.set(d.baseShadowScale, 1, d.baseShadowScale);
     d.shadow.visible = true;
   }
 
   update(
     dt: number,
-    elapsed: number,
+    _elapsed: number,
     playerPos: THREE.Vector3,
     onPickupWood: (woodItem: DropItemId, count: number) => number,
     onTreeImpact?: (x: number, z: number, heightM: number) => void,
     onTreeFallComplete?: (event: FallenTreeTrunkEvent) => void,
+    dynamicLogs?: ReadonlyArray<PhysicalLogBody>,
+    treeObstacles?: ReadonlyArray<PhysicsCylinderObstacle>,
+    waterSurfaceAt?: (wx: number, wz: number) => number | null,
   ): void {
     const step = Math.min(0.05, Math.max(0, dt));
+    const heightAt = (wx: number, wz: number) => this.sampler.heightAt(wx, wz);
 
     // 1) Update falling trees
     for (let i = 0; i < this.fallingPool.length; i++) {
@@ -795,7 +838,6 @@ export class WoodChoppingSystem {
         const bz = ft.originZ + ft.fallDirZ * endDist;
         const ay = this.sampler.heightAt(ax, az) ?? ft.baseY;
         const by = this.sampler.heightAt(bx, bz) ?? ft.baseY;
-        this.spawnWoodDropsBurst(ax, ay, az, bx, by, bz, ft.dropCount, ft.woodItem);
         if (ft.stickDropCount > 0) {
           // Drop branches/sticks along the upper trunk & crown where branches break free
           const sx = ax + (bx - ax) * 0.35;
@@ -827,89 +869,98 @@ export class WoodChoppingSystem {
       }
     }
 
-    // 2) Update pooled dropped wood log items & magnetic pickup
-    const px = playerPos.x;
-    const py = playerPos.y;
-    const pz = playerPos.z;
+    // 2) Multi-substep real rigid-body physics for all active dropped items (zero fake hover/spin)
+    const activeSlots: WoodDropSlot[] = [];
     for (let i = 0; i < this.dropPool.length; i++) {
       const d = this.dropPool[i];
       if (!d.active) continue;
       d.age += step;
       if (d.pullRejectCooldown > 0) d.pullRejectCooldown = Math.max(0, d.pullRejectCooldown - step);
+      activeSlots.push(d);
+    }
 
-      let movedXZ = false;
-      if (!d.settled) {
-        d.vy -= GRAVITY_MPS2 * step;
-        d.x += d.vx * step;
-        d.y += d.vy * step;
-        d.z += d.vz * step;
-        d.rotX += d.tumbleX * step;
-        d.rotZ += d.tumbleZ * step;
-        d.rotY += d.spinY * step;
-        movedXZ = true;
+    if (activeSlots.length > 0 && step > 0) {
+      const subDt = step / ITEM_PHYSICS_SUBSTEPS;
+      for (let sub = 0; sub < ITEM_PHYSICS_SUBSTEPS; sub++) {
+        for (let i = 0; i < activeSlots.length; i++) {
+          stepDroppedItemBody(activeSlots[i].body, subDt, heightAt, waterSurfaceAt);
+        }
 
-        const gy = this.sampler.heightAt(d.x, d.z) ?? d.groundY;
-        d.groundY = gy;
-        const floorY = gy + DROP_REST_OFFSET_M;
-        if (d.y <= floorY) {
-          d.y = floorY;
-          if (Math.abs(d.vy) > 1.35) {
-            d.vy = -d.vy * 0.36;
-            d.vx *= 0.58;
-            d.vz *= 0.58;
-            d.tumbleX *= 0.55;
-            d.tumbleZ *= 0.55;
-          } else {
-            d.vy = 0;
-            d.vx = 0;
-            d.vz = 0;
-            d.tumbleX = 0;
-            d.tumbleZ = 0;
-            d.settled = true;
+        // Multiple solver iterations keep items, logs, and trunks cleanly separated
+        for (let iter = 0; iter < ITEM_SOLVER_ITERS; iter++) {
+          for (let i = 0; i < activeSlots.length; i++) {
+            const bi = activeSlots[i].body;
+            for (let j = i + 1; j < activeSlots.length; j++) {
+              resolveItemItemCollision(bi, activeSlots[j].body);
+            }
+          }
+          if (dynamicLogs && dynamicLogs.length > 0) {
+            for (let i = 0; i < activeSlots.length; i++) {
+              const bi = activeSlots[i].body;
+              for (let l = 0; l < dynamicLogs.length; l++) {
+                resolveItemLogCollision(bi, dynamicLogs[l]);
+              }
+            }
+          }
+          if (treeObstacles && treeObstacles.length > 0) {
+            for (let i = 0; i < activeSlots.length; i++) {
+              const bi = activeSlots[i].body;
+              if (bi.sleeping) continue;
+              for (let t = 0; t < treeObstacles.length; t++) {
+                resolveItemTreeCollision(bi, treeObstacles[t]);
+              }
+            }
           }
         }
-      } else {
-        d.rotY += d.spinY * step;
-        d.rotX += (0.24 - d.rotX) * Math.min(1, step * 5.0);
-        d.rotZ += (0.10 - d.rotZ) * Math.min(1, step * 5.0);
       }
+    }
+
+    // 3) Smooth grounded pickup pull & sync solved poses directly to meshes/shadows
+    const px = playerPos.x;
+    const py = playerPos.y;
+    const pz = playerPos.z;
+    for (let i = 0; i < activeSlots.length; i++) {
+      const d = activeSlots[i];
+      const b = d.body;
 
       if (d.age > 0.22 && d.pullRejectCooldown <= 0) {
-        const dx = px - d.x;
-        const dz = pz - d.z;
+        const dx = px - b.x;
+        const dz = pz - b.z;
         const distSqXZ = dx * dx + dz * dz;
         if (distSqXZ <= WOOD_PICKUP_PULL_RADIUS_M * WOOD_PICKUP_PULL_RADIUS_M) {
           const distXZ = Math.sqrt(distSqXZ);
-          const dy = Math.abs(py - d.y);
+          const dy = Math.abs(py - b.y);
           if (distXZ <= WOOD_PICKUP_COLLECT_RADIUS_M && dy < 2.3) {
-            const accepted = onPickupWood(d.woodItem, 1);
+            const accepted = onPickupWood(b.woodItem, 1);
             if (accepted > 0) {
               d.active = false;
+              b.active = false;
               d.mesh.visible = false;
               d.shadow.visible = false;
               continue;
             }
             d.pullRejectCooldown = 0.85;
           } else if (dy < 2.6 && distXZ > 0.05) {
+            // Wake & gently draw along the ground toward the player (no floating hover)
+            wakeItemBody(b);
             const pull = (1 - distXZ / WOOD_PICKUP_PULL_RADIUS_M) * 7.5 + 2.5;
-            d.x += (dx / distXZ) * pull * step;
-            d.z += (dz / distXZ) * pull * step;
-            const gy = this.sampler.heightAt(d.x, d.z) ?? d.groundY;
-            d.groundY = gy;
-            d.y = Math.max(gy + DROP_REST_OFFSET_M, d.y + (Math.min(py - 0.55, d.y + 1.1) - d.y) * step * 4.5);
-            d.settled = true;
-            movedXZ = true;
+            b.x += (dx / distXZ) * pull * step;
+            b.z += (dz / distXZ) * pull * step;
+            const gy = this.sampler.heightAt(b.x, b.z) ?? b.groundY;
+            b.groundY = gy;
+            const minGroundedY = gy + b.spec.radiusM * 0.92;
+            const targetY = Math.max(minGroundedY, Math.min(py - 0.55, b.y + 0.6));
+            b.y = Math.max(minGroundedY, b.y + (targetY - b.y) * Math.min(1, step * 4.5));
           }
         }
       }
 
-      const hoverY = d.settled ? Math.sin(elapsed * 2.8 + d.hoverPhase) * 0.065 + 0.08 : 0;
-      d.mesh.position.set(d.x, d.y + hoverY, d.z);
-      d.mesh.rotation.set(d.rotX, d.rotY, d.rotZ);
+      d.mesh.position.set(b.x, b.y, b.z);
+      d.mesh.rotation.set(b.rotX, b.rotY, b.rotZ, 'YXZ');
 
-      const heightAbove = Math.max(0, d.y + hoverY - d.groundY);
+      const heightAbove = Math.max(0, b.y - b.groundY);
       const sScale = Math.max(0.48, 1.0 - heightAbove * 0.28) * d.baseShadowScale;
-      if (movedXZ) d.shadow.position.set(d.x, d.groundY + 0.035, d.z);
+      d.shadow.position.set(b.x, b.groundY + 0.035, b.z);
       d.shadow.scale.set(sScale, 1, sScale);
     }
 
@@ -966,6 +1017,7 @@ export class WoodChoppingSystem {
     }
     for (let i = 0; i < this.dropPool.length; i++) {
       this.dropPool[i].active = false;
+      this.dropPool[i].body.active = false;
       this.dropPool[i].mesh.visible = false;
       this.dropPool[i].shadow.visible = false;
     }

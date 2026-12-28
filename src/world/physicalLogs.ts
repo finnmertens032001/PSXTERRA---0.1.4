@@ -15,8 +15,10 @@ import { fitFallenLogToTerrain, SPECIES_BROADLEAF, type ForestSpeciesCode } from
 import { buildNaturalLogGeometry } from './physicalLogMesh';
 import {
   computeSegmentLengthM,
+  computeSegmentWoodYield,
   createPhysicalLogFromProcedural,
   deriveLogDimensionsFromTree,
+  isCollectibleLogSegment,
   PHYSICAL_LOG_CARRY_DIST_M,
   PHYSICAL_LOG_MAX_COUNT,
   PHYSICAL_LOG_REACH_M,
@@ -27,8 +29,23 @@ import {
   segmentEndpointsWorld,
   splitPhysicalLogAt,
   type LogRayHit,
+  type LogWorldEndpoints,
   type SavedPhysicalLog,
 } from './physicalLogState';
+import {
+  applyPlayerPushToLog,
+  clampLogAboveTerrain,
+  computeLogCarryResponsiveness,
+  createPhysicalLogBody,
+  projectPointOntoDropSurface,
+  resolveLogLogCollision,
+  resolveLogTreeCollision,
+  stepPhysicalLogBody,
+  wakeLogBody,
+  type DropLogSurface,
+  type PhysicalLogBody,
+  type PhysicsCylinderObstacle,
+} from './physicsState';
 import type { TorchLogCollider } from './torchPlacement';
 import type { FallenTreeTrunkEvent } from './woodChopping';
 import type { ChoppableLogCollider } from './woodChoppingState';
@@ -38,12 +55,58 @@ interface PhysicalLogEntry {
   data: SavedPhysicalLog;
   mesh: THREE.Mesh;
   geo: THREE.BufferGeometry;
-  /** Lightweight settling vertical velocity (m/s). */
-  vy: number;
-  /** True while gently settling down onto terrain after a drop or cut. */
-  settling: boolean;
-  /** Target resting world center Y computed from terrain slope fit. */
-  targetY: number;
+  body: PhysicalLogBody;
+}
+
+const LOG_PHYSICS_SUBSTEPS = 3;
+const LOG_SOLVER_ITERS = 8;
+const DROP_SHADOW_STATIONS = 6;
+const CARRY_DIST_OFFSET_MIN = -1.25;
+const CARRY_DIST_OFFSET_MAX = 2.8;
+const CARRY_DIST_MIN_M = 1.25;
+const CARRY_DIST_MAX_M = 6.2;
+
+function createDropShadowTexture(): THREE.CanvasTexture {
+  const w = 128;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, w, h);
+    // Crisp soft dark contact shadow core + subtle bright rim so it reads on dark soil & night scenes
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, 4, w * 0.5, h * 0.5, w * 0.48);
+    grad.addColorStop(0.0, 'rgba(8, 10, 12, 0.86)');
+    grad.addColorStop(0.68, 'rgba(8, 10, 12, 0.58)');
+    grad.addColorStop(0.92, 'rgba(8, 10, 12, 0.16)');
+    grad.addColorStop(1.0, 'rgba(8, 10, 12, 0.0)');
+    ctx.save();
+    ctx.translate(w * 0.5, h * 0.5);
+    ctx.scale(1, h / w);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, w * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle crisp outline capsule so drop position stays clear against dark ground or shadows
+    ctx.strokeStyle = 'rgba(255, 240, 200, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(w * 0.5, h * 0.5, w * 0.44, h * 0.36, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export interface HarvestedLogPiece {
+  log: SavedPhysicalLog;
+  yieldCount: number;
+  ep: LogWorldEndpoints;
 }
 
 export interface PhysicalLogAimResult {
@@ -77,11 +140,22 @@ export class PhysicalLogManager {
   private readonly cutGuideDiscMat: THREE.MeshBasicMaterial;
   private readonly cutGuideRingMat: THREE.MeshBasicMaterial;
 
+  // Surface-draping drop shadow indicator rendered beneath the carried log
+  private readonly dropShadowGeo: THREE.BufferGeometry;
+  private readonly dropShadowTex: THREE.CanvasTexture;
+  private readonly dropShadowMat: THREE.MeshBasicMaterial;
+  private readonly dropShadowMesh: THREE.Mesh;
+  private readonly dropLogSurfacesScratch: DropLogSurface[] = [];
+  private readonly dropObstaclesScratch: PhysicsCylinderObstacle[] = [];
+
   private carriedId: string | null = null;
   private carryBobPhase = 0;
   private lastPlayerX = 0;
   private lastPlayerZ = 0;
   private carryInit = false;
+  private carryDistOffset = 0;
+  private carryYawOffset = 0;
+  private dropOverElevated = false;
 
   // Current smooth carried pose
   private readonly carriedPos = new THREE.Vector3();
@@ -91,6 +165,10 @@ export class PhysicalLogManager {
 
   // Scratch saved log used when raycasting procedural forest logs before promotion
   private tempProcLog: SavedPhysicalLog | null = null;
+  private readonly bodyListScratch: PhysicalLogBody[] = [];
+  private lastCarryPlayerX = 0;
+  private lastCarryPlayerZ = 0;
+  private playerVelInit = false;
 
   constructor(scene: THREE.Scene, woodLib: WoodTextureLibrary) {
     this.woodLib = woodLib;
@@ -122,6 +200,63 @@ export class PhysicalLogManager {
     this.cutGuideGroup.renderOrder = 10;
     this.cutGuideGroup.visible = false;
     this.group.add(this.cutGuideGroup);
+
+    // Build reusable 12-vertex ribbon geometry for universal surface-draping drop shadow
+    const vertCount = DROP_SHADOW_STATIONS * 2;
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices: number[] = [];
+    for (let i = 0; i < DROP_SHADOW_STATIONS; i++) {
+      const u = i / (DROP_SHADOW_STATIONS - 1);
+      uvs[i * 4 + 0] = u;
+      uvs[i * 4 + 1] = 0;
+      uvs[i * 4 + 2] = u;
+      uvs[i * 4 + 3] = 1;
+      if (i < DROP_SHADOW_STATIONS - 1) {
+        const a = i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    this.dropShadowGeo = new THREE.BufferGeometry();
+    this.dropShadowGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.dropShadowGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    this.dropShadowGeo.setIndex(indices);
+    this.dropShadowTex = createDropShadowTexture();
+    this.dropShadowMat = new THREE.MeshBasicMaterial({
+      map: this.dropShadowTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.dropShadowMesh = new THREE.Mesh(this.dropShadowGeo, this.dropShadowMat);
+    this.dropShadowMesh.frustumCulled = false;
+    this.dropShadowMesh.renderOrder = 8;
+    this.dropShadowMesh.visible = false;
+    this.group.add(this.dropShadowMesh);
+  }
+
+  /** Rotates the carried physical log horizontally by 15° steps for precise stacking (e.g. parallel racks or cabin cross-stacks). */
+  rotateCarriedStep(): number {
+    this.carryYawOffset += Math.PI / 12;
+    while (this.carryYawOffset >= Math.PI * 2) this.carryYawOffset -= Math.PI * 2;
+    return this.carryYawOffset;
+  }
+
+  /** Adjusts how far ahead a carried log is held via the mouse wheel (scroll up = farther, down = closer). */
+  adjustCarryDistance(deltaY: number): void {
+    const dir = deltaY < 0 ? 1 : -1;
+    this.carryDistOffset = Math.max(
+      CARRY_DIST_OFFSET_MIN,
+      Math.min(CARRY_DIST_OFFSET_MAX, this.carryDistOffset + dir * 0.28),
+    );
   }
 
   getCarriedLogId(): string | null {
@@ -136,12 +271,27 @@ export class PhysicalLogManager {
     return this.entries.size;
   }
 
+  getLogMassKg(id: string): number | null {
+    const entry = this.entries.get(id);
+    return entry ? entry.body.massKg : null;
+  }
+
+  /** Returns active ground (non-carried) dynamic physical log bodies for cross-system item collision. */
+  getDynamicBodies(): ReadonlyArray<PhysicalLogBody> {
+    this.bodyListScratch.length = 0;
+    for (const [id, entry] of this.entries) {
+      if (id === this.carriedId) continue;
+      this.bodyListScratch.push(entry.body);
+    }
+    return this.bodyListScratch;
+  }
+
   private getMaterialsFor(woodItem: SavedPhysicalLog['woodItem']): THREE.Material[] {
     const e = this.woodLib.entries[woodItem];
     return [e.materials[0], e.materials[1]];
   }
 
-  private addEntry(data: SavedPhysicalLog, settling = false, targetY?: number): PhysicalLogEntry {
+  private addEntry(data: SavedPhysicalLog, awake = false): PhysicalLogEntry {
     // Enforce hard cap by retiring the oldest non-carried log if full
     if (this.entries.size >= PHYSICAL_LOG_MAX_COUNT) {
       for (const [oldId] of this.entries) {
@@ -152,22 +302,24 @@ export class PhysicalLogManager {
       }
     }
 
-    const geo = buildNaturalLogGeometry(data);
-    const mesh = new THREE.Mesh(geo, this.getMaterialsFor(data.woodItem));
-    mesh.position.set(data.x, data.y, data.z);
-    mesh.rotation.set(data.pitch, data.yaw, data.roll, 'YXZ');
-    mesh.name = `physical-log-${data.id}`;
+    const cloned: SavedPhysicalLog = { ...data };
+    const geo = buildNaturalLogGeometry(cloned);
+    const mesh = new THREE.Mesh(geo, this.getMaterialsFor(cloned.woodItem));
+    mesh.position.set(cloned.x, cloned.y, cloned.z);
+    mesh.rotation.set(cloned.pitch, cloned.yaw, cloned.roll, 'YXZ');
+    mesh.name = `physical-log-${cloned.id}`;
     this.group.add(mesh);
 
+    const body = createPhysicalLogBody(cloned);
+    body.sleeping = !awake;
+
     const entry: PhysicalLogEntry = {
-      data: { ...data },
+      data: cloned,
       mesh,
       geo,
-      vy: 0,
-      settling,
-      targetY: targetY ?? data.y,
+      body,
     };
-    this.entries.set(data.id, entry);
+    this.entries.set(cloned.id, entry);
     return entry;
   }
 
@@ -187,14 +339,16 @@ export class PhysicalLogManager {
     this.clear();
     const clean = sanitizeSavedPhysicalLogs(records);
     for (let i = 0; i < clean.length; i++) {
-      this.addEntry(clean[i], false, clean[i].y);
+      this.addEntry(clean[i], false);
     }
   }
 
   clear(): void {
     this.carriedId = null;
     this.carryInit = false;
+    this.carryDistOffset = 0;
     this.cutGuideGroup.visible = false;
+    this.dropShadowMesh.visible = false;
     for (const [, entry] of this.entries) {
       this.group.remove(entry.mesh);
       entry.geo.dispose();
@@ -208,6 +362,9 @@ export class PhysicalLogManager {
     this.cutGuideRingGeo.dispose();
     this.cutGuideDiscMat.dispose();
     this.cutGuideRingMat.dispose();
+    this.dropShadowGeo.dispose();
+    this.dropShadowTex.dispose();
+    this.dropShadowMat.dispose();
     this.group.parent?.remove(this.group);
   }
 
@@ -283,7 +440,7 @@ export class PhysicalLogManager {
       woodItem: event.woodItem,
       species: event.species,
       x: fitted ? fitted.cx : cx,
-      y: fitted ? fitted.cy + 0.12 : event.ay + dims.baseRadiusM + 0.12,
+      y: fitted ? fitted.cy + 0.24 : event.ay + dims.baseRadiusM + 0.24,
       z: fitted ? fitted.cz : cz,
       yaw,
       pitch: fitted ? fitted.pitch : 0,
@@ -298,9 +455,13 @@ export class PhysicalLogManager {
       u1: 1,
     };
 
-    const restY = fitted ? fitted.cy : event.ay + dims.baseRadiusM * 0.84;
-    this.addEntry(data, true, restY);
-    return data;
+    const entry = this.addEntry(data, true);
+    // Give freshly felled trunks realistic downward & slight outward momentum so they thud and roll on hillsides
+    entry.body.vy = -1.6;
+    entry.body.vx = dirX * 0.45;
+    entry.body.vz = dirZ * 0.45;
+    entry.body.rollVel = (event.seed - 0.5) * 0.8;
+    return { ...entry.data };
   }
 
   /** Converts a procedural forest fallen log into a managed dynamic SavedPhysicalLog. */
@@ -324,7 +485,7 @@ export class PhysicalLogManager {
     const ground = this.fitLogToGround(data, data.x, data.z, data.yaw, sampler, data.y);
     data.y = ground.y;
     data.pitch = ground.pitch;
-    this.addEntry(data, false, ground.y);
+    this.addEntry(data, false);
     return data;
   }
 
@@ -334,9 +495,19 @@ export class PhysicalLogManager {
     const entry = this.entries.get(id);
     if (!entry) return false;
     this.carriedId = id;
-    entry.settling = false;
-    entry.vy = 0;
+    entry.body.sleeping = true;
+    entry.body.vx = 0;
+    entry.body.vy = 0;
+    entry.body.vz = 0;
+    entry.body.rollVel = 0;
+    entry.body.pitchVel = 0;
+    entry.body.yawVel = 0;
     this.carryInit = false;
+    this.carryDistOffset = 0;
+    this.carryYawOffset = 0;
+    this.dropOverElevated = false;
+    // Wake logs previously resting on top of this log so they settle naturally onto whatever remains
+    this.wakeNear(entry.data.x, entry.data.z, entry.body.segLen * 0.65 + 1.5);
     return true;
   }
 
@@ -362,21 +533,58 @@ export class PhysicalLogManager {
     const yaw = Math.atan2(nx, nz) + Math.PI * 0.5;
     const ground = this.fitLogToGround(entry.data, cx, cz, yaw, sampler, entry.data.y);
 
-    entry.data.x = cx;
-    entry.data.z = cz;
-    entry.data.yaw = yaw;
-    entry.data.pitch = ground.pitch;
-    // Start slightly raised so it settles softly with believable weight
-    entry.data.y = Math.max(ground.y + 0.14, entry.data.y - 0.1);
-    entry.targetY = ground.y;
-    entry.vy = -0.3;
-    entry.settling = true;
+    // Release from actual carried world pose with real slight forward toss — gravity & collisions handle the rest!
+    const releaseX = this.carriedPos.x || cx;
+    const releaseY = Math.max(ground.y + entry.body.avgRadius * 0.45, this.carriedPos.y || ground.y + 0.38);
+    const releaseZ = this.carriedPos.z || cz;
+
+    entry.data.x = releaseX;
+    entry.data.y = releaseY;
+    entry.data.z = releaseZ;
+    entry.data.yaw = this.carriedYaw;
+    entry.data.pitch = this.carriedPitch;
+    entry.data.roll = this.carriedRoll;
+
+    // Zero horizontal toss when dropping onto another log/stool/obstacle so stacks stay pixel-accurate
+    if (this.dropOverElevated) {
+      entry.body.vx = 0;
+      entry.body.vy = -0.15;
+      entry.body.vz = 0;
+      entry.body.rollVel = 0;
+    } else {
+      const carryFeel = computeLogCarryResponsiveness(entry.body.massKg);
+      const tossSpeed = 0.04 + carryFeel * 0.08;
+      entry.body.vx = nx * tossSpeed;
+      entry.body.vy = -0.18;
+      entry.body.vz = nz * tossSpeed;
+      // Match exact right-hand-rule roll direction for the carried log's axis (+Z rotated by carriedYaw)
+      const epDrop = segmentEndpointsWorld(entry.data);
+      const axLenXZ = Math.hypot(epDrop.dirX, epDrop.dirZ) || 1;
+      const sideX = epDrop.dirZ / axLenXZ;
+      const sideZ = -epDrop.dirX / axLenXZ;
+      const vLat = entry.body.vx * sideX + entry.body.vz * sideZ;
+      entry.body.rollVel = -vLat / Math.max(0.055, entry.body.avgRadius);
+    }
+    entry.body.pitchVel = 0;
+    entry.body.yawVel = 0;
+    wakeLogBody(entry.body);
+
+    // Wake any nearby resting logs so stacks react immediately when this log lands on them
+    const wakeR = entry.body.segLen * 0.6 + 3.0;
+    const wakeRSq = wakeR * wakeR;
+    for (const [otherId, other] of this.entries) {
+      if (otherId === this.carriedId) continue;
+      const dx = other.data.x - releaseX;
+      const dz = other.data.z - releaseZ;
+      if (dx * dx + dz * dz <= wakeRSq) wakeLogBody(other.body);
+    }
 
     entry.mesh.position.set(entry.data.x, entry.data.y, entry.data.z);
     entry.mesh.rotation.set(entry.data.pitch, entry.data.yaw, entry.data.roll, 'YXZ');
 
     this.carriedId = null;
     this.carryInit = false;
+    this.dropShadowMesh.visible = false;
     return { ...entry.data };
   }
 
@@ -487,24 +695,56 @@ export class PhysicalLogManager {
   }
 
   /**
+   * Converts a short physical log (`<= PHYSICAL_LOG_COLLECTIBLE_LEN_M`) into collectible
+   * inventory wood drops by removing the physical segment and returning its species,
+   * world endpoints, and volume-scaled yield count.
+   */
+  harvestLog(targetId: string): HarvestedLogPiece | null {
+    const entry = this.entries.get(targetId);
+    if (!entry) return null;
+    const segLen = computeSegmentLengthM(entry.data);
+    if (!isCollectibleLogSegment(segLen)) return null;
+
+    const ep = segmentEndpointsWorld(entry.data);
+    const yieldCount = Math.max(1, computeSegmentWoodYield(entry.data));
+    const snapshot = { ...entry.data };
+
+    if (this.carriedId === targetId) {
+      this.carriedId = null;
+      this.carryInit = false;
+    }
+    this.removeEntry(targetId);
+    this.wakeNear(snapshot.x, snapshot.z, ep.segLen * 0.65 + 1.5);
+
+    return { log: snapshot, yieldCount, ep };
+  }
+
+  /**
    * Freeform-cuts an aimed dynamic or carried log at the exact cutting-guide position `hit.t01`.
-   * Returns `{ a, b, cutWorld, keptInHandId }` so caller can spawn splinters and persist!
+   * Any resulting segment short enough (`<= PHYSICAL_LOG_COLLECTIBLE_LEN_M`) is immediately
+   * returned in `harvested` so the caller spawns collectible inventory wood drops with real
+   * physics instead of leaving an unusable stub behind.
    */
   cutLog(
     targetId: string,
     cutFrac01: number,
-    sampler: HeightSampler,
+    _sampler: HeightSampler,
     cameraForward?: THREE.Vector3,
   ): {
     a: SavedPhysicalLog;
     b: SavedPhysicalLog;
     cutWorld: { x: number; y: number; z: number };
     keptInHandId: string | null;
+    harvested: HarvestedLogPiece[];
   } | null {
     const entry = this.entries.get(targetId);
     if (!entry) return null;
 
     const wasCarried = this.carriedId === targetId;
+    const parentVx = entry.body.vx;
+    const parentVy = entry.body.vy;
+    const parentVz = entry.body.vz;
+    const parentRollVel = entry.body.rollVel;
     const idA = makeUniqueLogId('log');
     const idB = makeUniqueLogId('log');
     const split = splitPhysicalLogAt(entry.data, cutFrac01, idA, idB);
@@ -512,16 +752,43 @@ export class PhysicalLogManager {
 
     // Remove & dispose parent geometry immediately
     this.removeEntry(targetId);
+    this.wakeNear(entry.data.x, entry.data.z, entry.body.segLen * 0.65 + 1.5);
+
+    const epA = segmentEndpointsWorld(split.a);
+    const epB = segmentEndpointsWorld(split.b);
+    const lenA = computeSegmentLengthM(split.a);
+    const lenB = computeSegmentLengthM(split.b);
+    const harvestA = isCollectibleLogSegment(lenA);
+    const harvestB = isCollectibleLogSegment(lenB);
+    const harvested: HarvestedLogPiece[] = [];
+    if (harvestA) {
+      harvested.push({ log: split.a, yieldCount: Math.max(1, computeSegmentWoodYield(split.a)), ep: epA });
+    }
+    if (harvestB) {
+      harvested.push({ log: split.b, yieldCount: Math.max(1, computeSegmentWoodYield(split.b)), ep: epB });
+    }
+
+    const dirX = epA.dirX;
+    const dirZ = epA.dirZ;
 
     if (wasCarried) {
-      // Keep the larger half in the player's hands; drop the other half gently onto the ground!
-      const lenA = computeSegmentLengthM(split.a);
-      const lenB = computeSegmentLengthM(split.b);
-      const keepA = lenA >= lenB;
-      const kept = keepA ? split.a : split.b;
-      const dropped = keepA ? split.b : split.a;
+      // If both halves are short enough to harvest, empty the player's hands cleanly
+      if (harvestA && harvestB) {
+        this.carriedId = null;
+        this.carryInit = false;
+        return {
+          a: split.a,
+          b: split.b,
+          cutWorld: split.cutWorld,
+          keptInHandId: null,
+          harvested,
+        };
+      }
 
-      const keptEntry = this.addEntry(kept, false, kept.y);
+      // Otherwise keep the remaining physical half (or the longer one if both remain physical)
+      const keepA = harvestB ? true : harvestA ? false : lenA >= lenB;
+      const kept = keepA ? split.a : split.b;
+      const keptEntry = this.addEntry(kept, false);
       this.carriedId = keptEntry.data.id;
       this.carryInit = true;
       this.carriedPos.set(kept.x, kept.y, kept.z);
@@ -529,40 +796,62 @@ export class PhysicalLogManager {
       this.carriedPitch = kept.pitch;
       this.carriedRoll = kept.roll;
 
-      // Gently nudge dropped segment outward away from kept half and settle to ground
-      const ground = this.fitLogToGround(dropped, dropped.x, dropped.z, dropped.yaw, sampler, dropped.y);
-      const nudgeX = cameraForward ? cameraForward.x * 0.22 : 0;
-      const nudgeZ = cameraForward ? cameraForward.z * 0.22 : 0;
-      dropped.x += nudgeX;
-      dropped.z += nudgeZ;
-      const fittedDropped = this.fitLogToGround(dropped, dropped.x, dropped.z, dropped.yaw, sampler, dropped.y);
-      dropped.pitch = fittedDropped.pitch;
-      const dropEntry = this.addEntry(dropped, true, Math.min(ground.y, fittedDropped.y));
-      dropEntry.vy = -0.35;
+      if (!harvestA && !harvestB) {
+        const dropped = keepA ? split.b : split.a;
+        const sign = keepA ? 1 : -1;
+        const dropEntry = this.addEntry(dropped, true);
+        const pushScale = Math.min(1.6, 0.5 + 14 / Math.max(6, dropEntry.body.massKg));
+        dropEntry.body.vx = dirX * sign * 0.55 * pushScale + (cameraForward ? cameraForward.x * 0.45 : 0);
+        dropEntry.body.vy = 0.25;
+        dropEntry.body.vz = dirZ * sign * 0.55 * pushScale + (cameraForward ? cameraForward.z * 0.45 : 0);
+        dropEntry.body.rollVel = sign * 0.9;
+      }
 
       return {
         a: split.a,
         b: split.b,
         cutWorld: split.cutWorld,
         keptInHandId: keptEntry.data.id,
+        harvested,
       };
     }
 
-    // Ground cut: both halves stay right where they were sliced and settle softly onto terrain
-    const groundA = this.fitLogToGround(split.a, split.a.x, split.a.z, split.a.yaw, sampler, split.a.y);
-    const groundB = this.fitLogToGround(split.b, split.b.x, split.b.z, split.b.yaw, sampler, split.b.y);
-    const entryA = this.addEntry(split.a, true, groundA.y);
-    const entryB = this.addEntry(split.b, true, groundB.y);
-    entryA.data.pitch = groundA.pitch;
-    entryB.data.pitch = groundB.pitch;
-    entryA.vy = -0.2;
-    entryB.vy = -0.2;
+    // Ground cut: spawn only non-harvested halves solidly in place with minimal recoil
+    const entryA = harvestA ? null : this.addEntry(split.a, true);
+    const entryB = harvestB ? null : this.addEntry(split.b, true);
+    const recoil = 0.10;
+    if (entryA && entryB) {
+      const invSum = entryA.body.invMass + entryB.body.invMass || 1;
+      const pushA = (entryA.body.invMass / invSum) * recoil;
+      const pushB = (entryB.body.invMass / invSum) * recoil;
+
+      entryA.body.vx = parentVx - dirX * pushA;
+      entryA.body.vy = Math.min(parentVy, 0);
+      entryA.body.vz = parentVz - dirZ * pushA;
+      entryA.body.rollVel = parentRollVel;
+
+      entryB.body.vx = parentVx + dirX * pushB;
+      entryB.body.vy = Math.min(parentVy, 0);
+      entryB.body.vz = parentVz + dirZ * pushB;
+      entryB.body.rollVel = parentRollVel;
+    } else if (entryA) {
+      entryA.body.vx = parentVx - dirX * recoil * 0.3;
+      entryA.body.vy = Math.min(parentVy, 0);
+      entryA.body.vz = parentVz - dirZ * recoil * 0.3;
+      entryA.body.rollVel = parentRollVel;
+    } else if (entryB) {
+      entryB.body.vx = parentVx + dirX * recoil * 0.3;
+      entryB.body.vy = Math.min(parentVy, 0);
+      entryB.body.vz = parentVz + dirZ * recoil * 0.3;
+      entryB.body.rollVel = parentRollVel;
+    }
 
     return {
       a: split.a,
       b: split.b,
       cutWorld: split.cutWorld,
       keptInHandId: null,
+      harvested,
     };
   }
 
@@ -601,29 +890,89 @@ export class PhysicalLogManager {
     sampler: HeightSampler,
     activeAim: PhysicalLogAimResult | null,
     showCutGuide: boolean,
+    treeObstacles?: ReadonlyArray<PhysicsCylinderObstacle>,
+    waterSurfaceAt?: (wx: number, wz: number) => number | null,
+    extraDropObstacles?: ReadonlyArray<PhysicsCylinderObstacle>,
+    extraDropLogs?: ReadonlyArray<ChoppableLogCollider>,
   ): void {
     const step = Math.min(0.05, Math.max(0, dt));
+    const heightAt = (wx: number, wz: number) => sampler.heightAt(wx, wz);
 
-    // 1) Update settling logs on the ground
-    for (const [id, entry] of this.entries) {
-      if (id === this.carriedId || !entry.settling) continue;
-      entry.vy -= 14.0 * step;
-      entry.data.y += entry.vy * step;
-      if (entry.data.y <= entry.targetY) {
-        entry.data.y = entry.targetY;
-        entry.vy = 0;
-        entry.settling = false;
+    // Track player horizontal velocity for gentle mass-weighted nudging of ground logs
+    let playerVx = 0;
+    let playerVz = 0;
+    if (this.playerVelInit && step > 1e-4) {
+      playerVx = (playerPos.x - this.lastCarryPlayerX) / step;
+      playerVz = (playerPos.z - this.lastCarryPlayerZ) / step;
+      if (Math.hypot(playerVx, playerVz) > 18) {
+        playerVx = 0;
+        playerVz = 0;
       }
-      entry.mesh.position.set(entry.data.x, entry.data.y, entry.data.z);
-      entry.mesh.rotation.set(entry.data.pitch, entry.data.yaw, entry.data.roll, 'YXZ');
+    }
+    this.lastCarryPlayerX = playerPos.x;
+    this.lastCarryPlayerZ = playerPos.z;
+    this.playerVelInit = true;
+
+    // 1) Multi-substep real rigid-body physics for all ground logs
+    const dynBodies: PhysicalLogBody[] = [];
+    for (const [id, entry] of this.entries) {
+      if (id === this.carriedId) continue;
+      dynBodies.push(entry.body);
     }
 
-    // 2) Update carried log pose smoothly in front of camera
+    if (dynBodies.length > 0 && step > 0) {
+      // Allow player walking into logs to gently push light logs (heavy trunks barely budge)
+      if (Math.hypot(playerVx, playerVz) > 0.25) {
+        for (let i = 0; i < dynBodies.length; i++) {
+          const b = dynBodies[i];
+          const dSq = (b.data.x - playerPos.x) ** 2 + (b.data.z - playerPos.z) ** 2;
+          if (dSq > 36) continue;
+          applyPlayerPushToLog(b, playerPos.x, playerPos.y, playerPos.z, playerVx, playerVz);
+        }
+      }
+
+      const subDt = step / LOG_PHYSICS_SUBSTEPS;
+      for (let sub = 0; sub < LOG_PHYSICS_SUBSTEPS; sub++) {
+        for (let i = 0; i < dynBodies.length; i++) {
+          stepPhysicalLogBody(dynBodies[i], subDt, heightAt, waterSurfaceAt);
+        }
+
+        // Damped Gauss-Seidel solver iterations + floor re-clamp prevent clipping, jumping, and underground shoving
+        for (let iter = 0; iter < LOG_SOLVER_ITERS; iter++) {
+          for (let i = 0; i < dynBodies.length; i++) {
+            for (let j = i + 1; j < dynBodies.length; j++) {
+              resolveLogLogCollision(dynBodies[i], dynBodies[j]);
+            }
+          }
+          if (treeObstacles && treeObstacles.length > 0) {
+            for (let i = 0; i < dynBodies.length; i++) {
+              if (dynBodies[i].sleeping) continue;
+              for (let t = 0; t < treeObstacles.length; t++) {
+                resolveLogTreeCollision(dynBodies[i], treeObstacles[t]);
+              }
+            }
+          }
+          for (let i = 0; i < dynBodies.length; i++) {
+            clampLogAboveTerrain(dynBodies[i], heightAt);
+          }
+        }
+      }
+
+      // Sync solved rigid-body poses to meshes
+      for (const [id, entry] of this.entries) {
+        if (id === this.carriedId) continue;
+        entry.mesh.position.set(entry.data.x, entry.data.y, entry.data.z);
+        entry.mesh.rotation.set(entry.data.pitch, entry.data.yaw, entry.data.roll, 'YXZ');
+      }
+    }
+
+    // 2) Update carried log pose smoothly in front of camera (adjustable distance + universal drop shadow!)
     if (this.carriedId) {
       const carried = this.entries.get(this.carriedId);
       if (!carried) {
         this.carriedId = null;
         this.carryInit = false;
+        this.dropShadowMesh.visible = false;
       } else {
         const movedXZ = Math.hypot(playerPos.x - this.lastPlayerX, playerPos.z - this.lastPlayerZ);
         if (movedXZ > 0.002 && movedXZ < 2.0) {
@@ -641,21 +990,31 @@ export class PhysicalLogManager {
 
         const avgR = Math.max(carried.data.baseRadiusM, carried.data.tipRadiusM);
         const segLen = computeSegmentLengthM(carried.data);
-        // Scale carry distance gently for thicker logs so nothing clips into the camera near plane
-        const carryDist = PHYSICAL_LOG_CARRY_DIST_M + Math.min(0.65, avgR * 0.95 + Math.max(0, segLen - 2.0) * 0.08);
-        const bobY = Math.sin(this.carryBobPhase) * 0.025;
-        const bobX = Math.cos(this.carryBobPhase * 0.5) * 0.018;
+        const carryResp = computeLogCarryResponsiveness(carried.body.massKg);
+        const bobScale = 0.72 + (1 - carryResp) * 0.75;
+
+        // Default carry distance scales generously with log length & thickness so it never covers the screen,
+        // and the mouse wheel shifts it closer/farther cleanly.
+        const baseCarryDist =
+          PHYSICAL_LOG_CARRY_DIST_M + 0.72 + Math.min(2.15, avgR * 1.45 + Math.max(0, segLen - 1.2) * 0.34);
+        const carryDist = Math.max(
+          CARRY_DIST_MIN_M,
+          Math.min(CARRY_DIST_MAX_M, baseCarryDist + this.carryDistOffset),
+        );
+        const bobY = Math.sin(this.carryBobPhase) * 0.022 * bobScale;
+        const bobX = Math.cos(this.carryBobPhase * 0.5) * 0.016 * bobScale;
 
         const targetX = _camPos.x + _camFwdFlat.x * carryDist + _camRight.x * bobX;
         const targetZ = _camPos.z + _camFwdFlat.z * carryDist + _camRight.z * bobX;
         const groundY = sampler.heightAt(targetX, targetZ) ?? playerPos.y;
-        const desiredY = _camPos.y - 0.34 - Math.min(0.14, avgR * 0.25) + bobY;
-        const targetY = Math.max(groundY + avgR + 0.08, desiredY);
+        const weightDroop = (1 - carryResp) * 0.14;
+        const desiredY = _camPos.y - 0.36 - Math.min(0.14, avgR * 0.25) - weightDroop + bobY;
+        const targetY = Math.max(groundY + avgR + 0.16, desiredY);
 
-        // Hold log horizontally across the front of the player
-        const targetYaw = Math.atan2(_camFwdFlat.x, _camFwdFlat.z) + Math.PI * 0.5;
+        // Hold log horizontally across the front of the player (+ optional R-key rotation offset)
+        const targetYaw = Math.atan2(_camFwdFlat.x, _camFwdFlat.z) + Math.PI * 0.5 + this.carryYawOffset;
         const targetPitch = 0.0;
-        const targetRoll = 0.06;
+        const targetRoll = 0.0;
 
         if (!this.carryInit) {
           this.carriedPos.set(targetX, targetY, targetZ);
@@ -664,7 +1023,9 @@ export class PhysicalLogManager {
           this.carriedRoll = targetRoll;
           this.carryInit = true;
         } else {
-          const blend = 1 - Math.exp(-16.0 * step);
+          // Real weight feel: light 40 cm logs respond crisply, massive 4 m trunks carry with heavy inertia!
+          const followRate = 7.0 + carryResp * 13.0;
+          const blend = 1 - Math.exp(-followRate * step);
           this.carriedPos.x += (targetX - this.carriedPos.x) * blend;
           this.carriedPos.y += (targetY - this.carriedPos.y) * blend;
           this.carriedPos.z += (targetZ - this.carriedPos.z) * blend;
@@ -686,7 +1047,128 @@ export class PhysicalLogManager {
         carried.mesh.position.copy(this.carriedPos);
         _euler.set(this.carriedPitch, this.carriedYaw, this.carriedRoll, 'YXZ');
         carried.mesh.quaternion.setFromEuler(_euler);
+
+        // Project universal drop shadow ribbon directly underneath onto ANY surface (ground, logs, stools, rocks, campfires, water)
+        this.dropLogSurfacesScratch.length = 0;
+        for (let i = 0; i < dynBodies.length; i++) {
+          const ep = segmentEndpointsWorld(dynBodies[i].data);
+          this.dropLogSurfacesScratch.push({
+            ax: ep.ax,
+            ay: ep.ay,
+            az: ep.az,
+            bx: ep.bx,
+            by: ep.by,
+            bz: ep.bz,
+            radius: ep.avgRadius,
+          });
+        }
+        if (extraDropLogs) {
+          for (let i = 0; i < extraDropLogs.length; i++) {
+            const pl = extraDropLogs[i];
+            this.dropLogSurfacesScratch.push({
+              ax: pl.ax,
+              ay: pl.ay,
+              az: pl.az,
+              bx: pl.bx,
+              by: pl.by,
+              bz: pl.bz,
+              radius: pl.radius,
+            });
+          }
+        }
+        this.dropObstaclesScratch.length = 0;
+        if (treeObstacles) {
+          for (let i = 0; i < treeObstacles.length; i++) {
+            this.dropObstaclesScratch.push(treeObstacles[i]);
+          }
+        }
+        if (extraDropObstacles) {
+          for (let i = 0; i < extraDropObstacles.length; i++) {
+            this.dropObstaclesScratch.push(extraDropObstacles[i]);
+          }
+        }
+
+        const epCarried = segmentEndpointsWorld(carried.data);
+        const axXZ = Math.hypot(epCarried.dirX, epCarried.dirZ) || 1;
+        const sideX = epCarried.dirZ / axXZ;
+        const sideZ = -epCarried.dirX / axXZ;
+        const posAttr = this.dropShadowGeo.attributes.position as THREE.BufferAttribute;
+        let totalDrop = 0;
+        let waterHits = 0;
+
+        for (let i = 0; i < DROP_SHADOW_STATIONS; i++) {
+          const t = i / (DROP_SHADOW_STATIONS - 1);
+          const u = carried.data.u0 + (carried.data.u1 - carried.data.u0) * t;
+          const sp = sampleTrunkSpine(carried.data, u);
+          const rel = rotateLocalYXZ(sp.x, sp.y, sp.z, carried.data.pitch, carried.data.yaw, carried.data.roll);
+          const cx = carried.data.x + rel.x;
+          const cy = carried.data.y + rel.y;
+          const cz = carried.data.z + rel.z;
+          const halfW = sp.radius * 1.18;
+
+          const maxSurfaceY = cy - sp.radius * 0.25;
+          const hL = projectPointOntoDropSurface(
+            cx - sideX * halfW,
+            cz - sideZ * halfW,
+            maxSurfaceY,
+            heightAt,
+            waterSurfaceAt,
+            this.dropObstaclesScratch,
+            this.dropLogSurfacesScratch,
+          );
+          const hC = projectPointOntoDropSurface(
+            cx,
+            cz,
+            maxSurfaceY,
+            heightAt,
+            waterSurfaceAt,
+            this.dropObstaclesScratch,
+            this.dropLogSurfacesScratch,
+          );
+          const hR = projectPointOntoDropSurface(
+            cx + sideX * halfW,
+            cz + sideZ * halfW,
+            maxSurfaceY,
+            heightAt,
+            waterSurfaceAt,
+            this.dropObstaclesScratch,
+            this.dropLogSurfacesScratch,
+          );
+
+          const lift = 0.032;
+          const yL = Math.max(hL.y, hC.y - 0.14) + lift;
+          const yR = Math.max(hR.y, hC.y - 0.14) + lift;
+          const baseIdx = i * 2;
+          posAttr.setXYZ(baseIdx, cx - sideX * halfW, yL, cz - sideZ * halfW);
+          posAttr.setXYZ(baseIdx + 1, cx + sideX * halfW, yR, cz + sideZ * halfW);
+
+          totalDrop += Math.max(0, cy - sp.radius - hC.y);
+          if (hC.isWater) waterHits++;
+        }
+
+        posAttr.needsUpdate = true;
+        this.dropShadowGeo.computeBoundingSphere();
+        // Track whether the carried log sits above another log/stool/obstacle for zero-toss vertical stacking
+        const centerGroundY = sampler.heightAt(carried.data.x, carried.data.z) ?? -1e6;
+        const midDropHit = projectPointOntoDropSurface(
+          carried.data.x,
+          carried.data.z,
+          carried.data.y - epCarried.avgRadius * 0.2,
+          heightAt,
+          waterSurfaceAt,
+          this.dropObstaclesScratch,
+          this.dropLogSurfacesScratch,
+        );
+        this.dropOverElevated = !midDropHit.isWater && midDropHit.y > centerGroundY + 0.06;
+        const avgDrop = totalDrop / DROP_SHADOW_STATIONS;
+        const heightFade = Math.max(0.32, Math.min(0.84, 0.84 - avgDrop * 0.14));
+        this.dropShadowMat.opacity = heightFade;
+        this.dropShadowMat.color.setHex(waterHits >= DROP_SHADOW_STATIONS * 0.5 ? 0xb5dcff : 0xffffff);
+        this.dropShadowMesh.visible = true;
       }
+    } else {
+      this.dropShadowMesh.visible = false;
+      this.dropOverElevated = false;
     }
 
     // 3) Update translucent perpendicular cutting guide at exact ray intersection point
@@ -703,6 +1185,11 @@ export class PhysicalLogManager {
         this.cutGuideDiscMat.opacity = 0.22;
         this.cutGuideRingMat.color.setHex(0xffe6a8);
         this.cutGuideRingMat.opacity = 0.82;
+      } else if (hit.canHarvest) {
+        this.cutGuideDiscMat.color.setHex(0xa8e070);
+        this.cutGuideDiscMat.opacity = 0.24;
+        this.cutGuideRingMat.color.setHex(0xd2f5a0);
+        this.cutGuideRingMat.opacity = 0.86;
       } else {
         this.cutGuideDiscMat.color.setHex(0xc96452);
         this.cutGuideDiscMat.opacity = 0.14;
@@ -744,13 +1231,24 @@ export class PhysicalLogManager {
           pitch: ground.pitch,
         });
       } else {
-        out.push({
-          ...entry.data,
-          y: entry.settling ? entry.targetY : entry.data.y,
-        });
+        out.push({ ...entry.data });
       }
     }
     return out;
+  }
+
+  /** Wakes resting physical logs near `(x, z)` so newly placed obstacles (e.g. log stools) resolve collisions cleanly. */
+  wakeNear(x: number, z: number, radiusM = 3.5): void {
+    const r = Math.max(0.5, radiusM);
+    for (const [id, entry] of this.entries) {
+      if (id === this.carriedId) continue;
+      const reach = r + entry.body.segLen * 0.55;
+      const dx = entry.data.x - x;
+      const dz = entry.data.z - z;
+      if (dx * dx + dz * dz <= reach * reach) {
+        wakeLogBody(entry.body);
+      }
+    }
   }
 
   /** Utility helper for world-space point checks in tests/callers. */

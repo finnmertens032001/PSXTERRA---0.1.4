@@ -26,6 +26,7 @@ import {
   stepLogStoolRotation,
   type LogStoolPlacementEval,
 } from './logStoolState';
+import type { PhysicsCylinderObstacle } from './physicsState';
 import type { RaycastWorldQuery } from './torchPlacement';
 import type { WoodTextureLibrary } from './woodTextures';
 import { WOOD_ITEM_IDS, type WoodItemId } from './woodTypes';
@@ -370,6 +371,25 @@ export class PlacedLogStoolManager {
     }
   }
 
+  /** Exports tight cylinder obstacles so physical logs & dropped items rest cleanly against/on stools without clipping or gaps. */
+  collectPhysicsObstacles(px: number, pz: number, radiusM: number, out: PhysicsCylinderObstacle[]): void {
+    if (this.stools.size === 0) return;
+    const limSq = (radiusM + 0.7) * (radiusM + 0.7);
+    for (const entry of this.stools.values()) {
+      const r = entry.record;
+      const dx = r.x - px;
+      const dz = r.z - pz;
+      if (dx * dx + dz * dz > limSq) continue;
+      out.push({
+        x: r.x,
+        baseY: r.y,
+        z: r.z,
+        radius: entry.colliderRadiusM * 0.96,
+        height: entry.seatHeightM,
+      });
+    }
+  }
+
   placeFromEval(ev: LogStoolPlacementEval, woodItem: WoodItemId): SavedLogStool {
     const id = `ls_${this.nextSeq++}`;
     const record: SavedLogStool = {
@@ -439,12 +459,16 @@ export class PlacedLogStoolManager {
       ? raycastPlacedLogStool(ox, oy, oz, dirX, dirY, dirZ, this.recordsScratch, LOG_STOOL_REACH_M)
       : null;
 
+    const previewSpec = resolveLogStoolVariation(this.nextPreviewVariant, this.nextPreviewSeed);
     const placement = canPreviewPlace
-      ? evaluateLogStoolPlacement(ox, oy, oz, dirX, dirY, dirZ, query, existingCampfires, this.recordsScratch, LOG_STOOL_REACH_M)
+      ? evaluateLogStoolPlacement(
+          ox, oy, oz, dirX, dirY, dirZ, query, existingCampfires, this.recordsScratch,
+          LOG_STOOL_REACH_M, previewSpec.colliderRadiusM,
+        )
       : null;
 
     if (placement && (!aimed || placement.dist + 0.1 < aimed.dist || !placement.valid)) {
-      const spec = resolveLogStoolVariation(this.nextPreviewVariant, this.nextPreviewSeed);
+      const spec = previewSpec;
       const geo = this.variantGeos[spec.variant];
       this.previewTrunk.geometry = geo;
       const mat = placement.valid ? this.previewValidMat : this.previewInvalidMat;

@@ -24,6 +24,7 @@ import {
   type ChoppableStumpCollider,
 } from './woodChoppingState';
 import { resolveLogWoodItemId, resolveStumpWoodItemId } from './woodTypes';
+import type { WoodTextureLibrary } from './woodTextures';
 import { buildProceduralNaturalLogGeometry } from './physicalLogMesh';
 import {
   fitFallenLogToTerrain,
@@ -1536,6 +1537,11 @@ export class VegetationSystem {
   private readonly autumnMat: THREE.MeshLambertMaterial;
   private readonly deadTreeMat: THREE.MeshLambertMaterial;
   private readonly fallenLogMat: THREE.MeshLambertMaterial;
+  private readonly fallenLogWoodMats: {
+    oak: THREE.Material[];
+    pine: THREE.Material[];
+    birch: THREE.Material[];
+  } | null;
   private readonly stumpMat: THREE.MeshLambertMaterial;
   private readonly stumpSnagMat: THREE.MeshLambertMaterial;
   private readonly deadBranchMat: THREE.MeshLambertMaterial;
@@ -1728,9 +1734,17 @@ export class VegetationSystem {
     sampler: HeightSampler,
     cfg: AppConfig,
     boulderTex?: THREE.Texture,
+    woodLib?: WoodTextureLibrary,
   ) {
     this.sampler = sampler;
     this.cfg = cfg;
+    this.fallenLogWoodMats = woodLib
+      ? {
+          oak: [woodLib.entries.wood_oak.materials[0], woodLib.entries.wood_oak.materials[1]],
+          pine: [woodLib.entries.wood_pine.materials[0], woodLib.entries.wood_pine.materials[1]],
+          birch: [woodLib.entries.wood_birch.materials[0], woodLib.entries.wood_birch.materials[1]],
+        }
+      : null;
     this.uniforms.uNearRadius.value = cfg.FOREST_NEAR_RADIUS_M;
     this.uniforms.uSnowFrostTex.value = foliage.snowFrostOverlay ?? this.fallbackSnowFrostTex;
 
@@ -1874,7 +1888,7 @@ export class VegetationSystem {
 
   private makeBucket(
     geo: THREE.BufferGeometry,
-    mat: THREE.Material,
+    mat: THREE.Material | THREE.Material[],
     capacity: number,
     hasColor = false,
     castShadow = false,
@@ -1975,9 +1989,30 @@ export class VegetationSystem {
     this.nearWillows = this.makeBucket(this.cardGeo, this.willowMat, Math.ceil(nearCap * 0.25), false, true, true, this.willowDepthMat);
     this.nearAutumns = this.makeBucket(this.cardGeo, this.autumnMat, Math.ceil(nearCap * 0.45), false, true, true, this.autumnDepthMat);
     this.nearDeadTrees = this.makeBucket(this.cardGeo, this.deadTreeMat, Math.ceil(nearCap * 0.22), false, true, true, this.deadTreeDepthMat);
-    this.nearFallenLogs = this.makeBucket(this.logGeo, this.fallenLogMat, Math.ceil(nearCap * 0.12), false, true, true);
-    this.nearLogsMossy = this.makeBucket(this.logMossyGeo, this.fallenLogMat, Math.ceil(nearCap * 0.12), false, true, true);
-    this.nearLogsBranch = this.makeBucket(this.logBranchGeo, this.fallenLogMat, Math.ceil(nearCap * 0.10), false, true, true);
+    this.nearFallenLogs = this.makeBucket(
+      this.logGeo,
+      this.fallenLogWoodMats ? this.fallenLogWoodMats.oak : this.fallenLogMat,
+      Math.ceil(nearCap * 0.14),
+      false,
+      true,
+      true,
+    );
+    this.nearLogsMossy = this.makeBucket(
+      this.logMossyGeo,
+      this.fallenLogWoodMats ? this.fallenLogWoodMats.pine : this.fallenLogMat,
+      Math.ceil(nearCap * 0.14),
+      false,
+      true,
+      true,
+    );
+    this.nearLogsBranch = this.makeBucket(
+      this.logBranchGeo,
+      this.fallenLogWoodMats ? this.fallenLogWoodMats.birch : this.fallenLogMat,
+      Math.ceil(nearCap * 0.10),
+      false,
+      true,
+      true,
+    );
     this.nearStumps = this.makeBucket(this.cardGeo, this.stumpMat, Math.ceil(nearCap * 0.12), false, true, true, this.stumpDepthMat);
     this.nearStumpsSnag = this.makeBucket(this.cardGeo, this.stumpSnagMat, Math.ceil(nearCap * 0.10), false, true, true, this.stumpSnagDepthMat);
     this.nearDeadBranches = this.makeBucket(this.cardGeo, this.deadBranchMat, Math.ceil(nearCap * 0.34));
@@ -2747,8 +2782,13 @@ export class VegetationSystem {
           _quat.setFromEuler(_euler);
           _scale.set(fit.radiusM, fit.radiusM, fit.lengthM);
           _m4.compose(_pos, _quat, _scale);
-          const logRoll = hash2D(Math.round(fit.cx * 5), Math.round(fit.cz * 5), 4271);
-          const logBucket = logRoll < 0.36 ? fallenLogs : logRoll < 0.72 ? logsMossy : logsBranch;
+          const logWoodItem = resolveLogWoodItemId(gk === 'dryLog', inst.species);
+          const logBucket =
+            logWoodItem === 'wood_pine'
+              ? logsMossy
+              : logWoodItem === 'wood_birch'
+                ? logsBranch
+                : fallenLogs;
           for (let k = 0; k < 16; k++) logBucket.push(_m4.elements[k]);
           logsColl.push({
             ax: fit.ax,

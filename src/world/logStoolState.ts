@@ -123,8 +123,9 @@ export function evaluateLogStoolPlacement(
   dirX: number, dirY: number, dirZ: number,
   query: RaycastWorldQuery,
   existingCampfires: Iterable<{ x: number; y: number; z: number }>,
-  existingStools: Iterable<{ x: number; y: number; z: number }>,
+  existingStools: Iterable<{ x: number; y: number; z: number; variant?: number; seed?: number }>,
   reachM = LOG_STOOL_REACH_M,
+  previewRadiusM = LOG_STOOL_RADIUS_M,
 ): LogStoolPlacementEval | null {
   const d = normalize3(dirX, dirY, dirZ);
   const step = 0.1;
@@ -200,25 +201,25 @@ export function evaluateLogStoolPlacement(
 
   for (let i = 0; i < query.trees.length; i++) {
     const t = query.trees[i];
-    if (Math.hypot(hx - t.x, hz - t.z) < Math.max(0.22, t.radiusM) + LOG_STOOL_RADIUS_M + 0.08) {
+    if (Math.hypot(hx - t.x, hz - t.z) < Math.max(0.18, t.radiusM) + previewRadiusM + 0.01) {
       return fail('tree');
     }
   }
   for (let i = 0; i < query.logs.length; i++) {
     const l = query.logs[i];
-    if (distToSegmentXZ(hx, hz, l.ax, l.az, l.bx, l.bz) < Math.max(0.18, l.radius) + LOG_STOOL_RADIUS_M + 0.06) {
+    if (distToSegmentXZ(hx, hz, l.ax, l.az, l.bx, l.bz) < Math.max(0.06, l.radius) + previewRadiusM - 0.015) {
       return fail('log');
     }
   }
   for (let i = 0; i < query.stumps.length; i++) {
     const st = query.stumps[i];
-    if (Math.hypot(hx - st.x, hz - st.z) < Math.max(0.22, st.radiusM) + LOG_STOOL_RADIUS_M + 0.08) {
+    if (Math.hypot(hx - st.x, hz - st.z) < Math.max(0.18, st.radiusM) + previewRadiusM + 0.01) {
       return fail('stump');
     }
   }
   for (let i = 0; i < query.rocks.length; i++) {
     const rk = query.rocks[i];
-    if (Math.hypot(hx - rk.x, hz - rk.z) < Math.max(0.26, rk.radiusM) + LOG_STOOL_RADIUS_M + 0.08) {
+    if (Math.hypot(hx - rk.x, hz - rk.z) < Math.max(0.22, rk.radiusM) + previewRadiusM + 0.01) {
       return fail('rock');
     }
   }
@@ -228,9 +229,14 @@ export function evaluateLogStoolPlacement(
       return fail('campfire');
     }
   }
-  // Keep wider stools from overlapping each other
+  // Gapless placement: match exact per-stool radii with tiny bark-wobble allowance so seats sit flush
   for (const st of existingStools) {
-    if (Math.hypot(hx - st.x, hz - st.z) < 0.68 && Math.abs(hy - st.y) < 0.9) {
+    const existingR =
+      typeof st.variant === 'number' && typeof st.seed === 'number'
+        ? resolveLogStoolVariation(st.variant, st.seed).colliderRadiusM
+        : LOG_STOOL_RADIUS_M;
+    const minDist = Math.max(0.32, existingR + previewRadiusM - 0.025);
+    if (Math.hypot(hx - st.x, hz - st.z) < minDist && Math.abs(hy - st.y) < 0.9) {
       return fail('stool');
     }
   }

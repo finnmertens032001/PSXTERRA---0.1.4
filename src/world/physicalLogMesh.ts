@@ -217,8 +217,9 @@ export function buildNaturalLogGeometry(log: SavedPhysicalLog): THREE.BufferGeom
 
 /**
  * Builds natural low-poly procedural fallen log variants for `vegetation.ts` instanced rendering.
- * Replaces the old blocky 6-sided straight cylinders with organic 8-sided tapered curved trunks
- * carrying vertex shading (darkened underside, optional mossy top, pale concentric ring end-caps).
+ * Matches `buildNaturalLogGeometry`'s 2-group layout (`0`: bark sides, `1`: wood-ring end-caps)
+ * and UV scale so procedural fallen logs and promoted dynamic logs render 100% identically
+ * with zero texture or color pop when touched or cut.
  * Local Z spans [-0.5, +0.5], unit radius ~1.0 at base tapering naturally toward tip.
  */
 export function buildProceduralNaturalLogGeometry(variant: 0 | 1 | 2): THREE.BufferGeometry {
@@ -244,7 +245,7 @@ export function buildProceduralNaturalLogGeometry(variant: 0 | 1 | 2): THREE.Buf
 
     const buttFlare = Math.pow(Math.max(0, 1 - u / 0.28), 2) * 0.14;
     const rBase = (baseR + (tipR - baseR) * u) * (1 + buttFlare);
-    const flattenY = variant === 1 ? 0.88 : 0.96;
+    const flattenY = variant === 1 ? 0.92 : 0.97;
 
     const ring: RingPoint[] = [];
     for (let i = 0; i < sides; i++) {
@@ -264,26 +265,17 @@ export function buildProceduralNaturalLogGeometry(variant: 0 | 1 | 2): THREE.Buf
     rings.push(ring);
   }
 
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
-
-  const barkColor = (py: number): [number, number, number] => {
-    if (variant === 1) {
-      // Subtle forest moss resting along the upper flank
-      if (py > 0.28) return [0.76, 0.90, 0.62];
-      if (py > -0.12) return [0.88, 0.86, 0.80];
-      return [0.58, 0.55, 0.49];
-    }
-    const shade = 0.66 + Math.max(-0.2, Math.min(1, py * 0.85 + 0.3)) * 0.36;
-    return [shade, shade * 0.98, shade * 0.94];
-  };
+  const barkPositions: number[] = [];
+  const barkUvs: number[] = [];
+  const capPositions: number[] = [];
+  const capUvs: number[] = [];
 
   for (let s = 0; s < axialSegs; s++) {
     const r0 = rings[s];
     const r1 = rings[s + 1];
-    const v0 = (s / axialSegs) * 2.2;
-    const v1 = ((s + 1) / axialSegs) * 2.2;
+    // Match buildNaturalLogGeometry bark tiling scale along circumference & typical ~3m log length
+    const v0 = (s / axialSegs) * 2.16;
+    const v1 = ((s + 1) / axialSegs) * 2.16;
     const cMidX = (centers[s][0] + centers[s + 1][0]) * 0.5;
     const cMidY = (centers[s][1] + centers[s + 1][1]) * 0.5;
 
@@ -293,51 +285,43 @@ export function buildProceduralNaturalLogGeometry(variant: 0 | 1 | 2): THREE.Buf
       const b = r0[j];
       const c = r1[i];
       const d = r1[j];
-      const u0 = i / sides;
-      const u1 = (i + 1) / sides;
-      const ca = barkColor(a.y);
-      const cb = barkColor(b.y);
-      const cc = barkColor(c.y);
-      const cd = barkColor(d.y);
+      const u0 = (i / sides) * 1.5;
+      const u1 = ((i + 1) / sides) * 1.5;
       const ox = (a.x + b.x + c.x + d.x) * 0.25 - cMidX;
       const oy = (a.y + b.y + c.y + d.y) * 0.25 - cMidY;
 
       pushTriOut(
-        positions, uvs, colors,
+        barkPositions, barkUvs, null,
         a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z,
         u0, v0, u1, v0, u0, v1,
-        ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2],
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
         ox, oy, 0,
       );
       pushTriOut(
-        positions, uvs, colors,
+        barkPositions, barkUvs, null,
         b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z,
         u1, v0, u1, v1, u0, v1,
-        cb[0], cb[1], cb[2], cd[0], cd[1], cd[2], cc[0], cc[1], cc[2],
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
         ox, oy, 0,
       );
     }
   }
 
-  // Clean pale heartwood end-caps (outer rim slightly darker than inner heartwood)
+  // Sealed concentric wood-ring end-caps (group 1)
   const pushCap = (ring: RingPoint[], center: [number, number, number], sign: -1 | 1) => {
-    const outerTint = variant === 1 ? [0.95, 0.78, 0.54] : [1.26, 1.04, 0.72];
-    const centerTint = variant === 1 ? [1.18, 0.96, 0.66] : [1.72, 1.44, 0.98];
     for (let i = 0; i < sides; i++) {
       const j = (i + 1) % sides;
       const p0 = ring[i];
       const p1 = ring[j];
       pushTriOut(
-        positions, uvs, colors,
+        capPositions, capUvs, null,
         center[0], center[1], center[2],
         p0.x, p0.y, p0.z,
         p1.x, p1.y, p1.z,
         0.5, 0.5,
-        0.5 + p0.cos * 0.4, 0.5 + p0.sin * 0.4,
-        0.5 + p1.cos * 0.4, 0.5 + p1.sin * 0.4,
-        centerTint[0], centerTint[1], centerTint[2],
-        outerTint[0], outerTint[1], outerTint[2],
-        outerTint[0], outerTint[1], outerTint[2],
+        0.5 + p0.cos * 0.47, 0.5 + p0.sin * 0.47,
+        0.5 + p1.cos * 0.47, 0.5 + p1.sin * 0.47,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
         0, 0, sign,
       );
     }
@@ -372,40 +356,51 @@ export function buildProceduralNaturalLogGeometry(variant: 0 | 1 | 2): THREE.Buf
       const my = (br0[i][1] + br1[j][1]) * 0.5 - (by0 + by1) * 0.5;
       const mz = (br0[i][2] + br1[j][2]) * 0.5 - (bz0 + bz1) * 0.5;
       pushTriOut(
-        positions, uvs, colors,
+        barkPositions, barkUvs, null,
         br0[i][0], br0[i][1], br0[i][2],
         br0[j][0], br0[j][1], br0[j][2],
         br1[i][0], br1[i][1], br1[i][2],
         i / bs, 0, (i + 1) / bs, 0, i / bs, 0.8,
-        0.72, 0.7, 0.66, 0.72, 0.7, 0.66, 0.78, 0.75, 0.7,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
         mx, my, mz,
       );
       pushTriOut(
-        positions, uvs, colors,
+        barkPositions, barkUvs, null,
         br0[j][0], br0[j][1], br0[j][2],
         br1[j][0], br1[j][1], br1[j][2],
         br1[i][0], br1[i][1], br1[i][2],
         (i + 1) / bs, 0, (i + 1) / bs, 0.8, i / bs, 0.8,
-        0.72, 0.7, 0.66, 0.78, 0.75, 0.7, 0.78, 0.75, 0.7,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
         mx, my, mz,
       );
-      // Small pale snapped tip
+      // Small wood-ring snapped tip in cap group
       pushTriOut(
-        positions, uvs, colors,
+        capPositions, capUvs, null,
         bx1, by1, bz1,
         br1[i][0], br1[i][1], br1[i][2],
         br1[j][0], br1[j][1], br1[j][2],
         0.5, 0.5, 0.3, 0.3, 0.7, 0.3,
-        1.5, 1.28, 0.88, 1.15, 0.96, 0.68, 1.15, 0.96, 0.68,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
         bx1 - bx0, by1 - by0, bz1 - bz0,
       );
     }
   }
 
+  const barkVertCount = barkPositions.length / 3;
+  const capVertCount = capPositions.length / 3;
+  const positions = new Float32Array(barkPositions.length + capPositions.length);
+  positions.set(barkPositions, 0);
+  positions.set(capPositions, barkPositions.length);
+
+  const uvs = new Float32Array(barkUvs.length + capUvs.length);
+  uvs.set(barkUvs, 0);
+  uvs.set(capUvs, barkUvs.length);
+
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.addGroup(0, barkVertCount, 0);
+  geo.addGroup(barkVertCount, capVertCount, 1);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;

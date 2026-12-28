@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   canCutAtFraction,
   computeSegmentLengthM,
+  computeSegmentWoodYield,
   createPhysicalLogFromProcedural,
   deriveLogDimensionsFromSpecies,
   deriveLogDimensionsFromTree,
+  isCollectibleLogSegment,
+  PHYSICAL_LOG_COLLECTIBLE_LEN_M,
   PHYSICAL_LOG_MIN_LEN_M,
   raycastPhysicalLog,
   sampleTrunkSpine,
@@ -14,6 +17,8 @@ import {
   type SavedPhysicalLog,
 } from '../world/physicalLogState';
 import { SPECIES_BIRCH, SPECIES_BROADLEAF, SPECIES_CONIFER } from '../world/forestField';
+import { HotbarState } from '../world/hotbarState';
+import { CAMPFIRE_WOOD_FUEL_S, chooseCampfireFuelItem } from '../world/campfireState';
 
 function makeTestLog(overrides: Partial<SavedPhysicalLog> = {}): SavedPhysicalLog {
   return {
@@ -199,5 +204,87 @@ describe('physicalLogState — procedural promotion & save sanitization', () => 
     const clean = sanitizeSavedPhysicalLogs([valid, dup, badPos, tooTiny, null, 'junk']);
     expect(clean).toHaveLength(1);
     expect(clean[0].id).toBe('keep-1');
+  });
+});
+
+describe('physicalLogState — cut-to-wood resource harvesting & system compatibility', () => {
+  it('flags short segments as collectible wood resources while keeping full logs physical', () => {
+    expect(isCollectibleLogSegment(0.45)).toBe(true);
+    expect(isCollectibleLogSegment(PHYSICAL_LOG_COLLECTIBLE_LEN_M)).toBe(true);
+    expect(isCollectibleLogSegment(PHYSICAL_LOG_COLLECTIBLE_LEN_M + 0.05)).toBe(false);
+    expect(isCollectibleLogSegment(3.5)).toBe(false);
+
+    const shortLog = makeTestLog({ lengthM: 0.52, bendX: 0, bendY: 0, yaw: 0 });
+    const shortHit = raycastPhysicalLog(2.0, 0.3, 0, -1, 0, 0, shortLog, 4.5);
+    expect(shortHit).not.toBeNull();
+    expect(shortHit!.canCut).toBe(false);
+    expect(shortHit!.canHarvest).toBe(true);
+
+    const longLog = makeTestLog({ lengthM: 4.0, bendX: 0, bendY: 0, yaw: 0 });
+    const longHit = raycastPhysicalLog(2.0, 0.3, 0, -1, 0, 0, longLog, 4.5);
+    expect(longHit).not.toBeNull();
+    expect(longHit!.canCut).toBe(true);
+    expect(longHit!.canHarvest).toBe(false);
+
+    // Very-end miss on a long log should NOT harvest the whole trunk by mistake
+    const endHit = raycastPhysicalLog(2.5, 0.3, 1.92, -1, 0, 0, longLog, 4.5);
+    expect(endHit).not.toBeNull();
+    expect(endHit!.canCut).toBe(false);
+    expect(endHit!.canHarvest).toBe(false);
+  });
+
+  it('yields 1 wood item per short cut slice regardless of trunk thickness', () => {
+    const thinBirch = makeTestLog({
+      woodItem: 'wood_birch',
+      lengthM: 0.42,
+      baseRadiusM: 0.10,
+      tipRadiusM: 0.09,
+    });
+    const chunkyBirch = makeTestLog({
+      woodItem: 'wood_birch',
+      lengthM: 0.72,
+      baseRadiusM: 0.18,
+      tipRadiusM: 0.17,
+    });
+    const thickOakSlice = makeTestLog({
+      woodItem: 'wood_oak',
+      lengthM: 0.65,
+      baseRadiusM: 0.30,
+      tipRadiusM: 0.28,
+    });
+    const longerSegment = makeTestLog({
+      woodItem: 'wood_oak',
+      lengthM: 1.8,
+      baseRadiusM: 0.26,
+      tipRadiusM: 0.24,
+    });
+
+    expect(computeSegmentWoodYield(thinBirch)).toBe(1);
+    expect(computeSegmentWoodYield(chunkyBirch)).toBe(1);
+    expect(computeSegmentWoodYield(thickOakSlice)).toBe(1);
+    expect(computeSegmentWoodYield(longerSegment)).toBeGreaterThan(1);
+
+    // Cutting a long 4.0 m trunk in half leaves two 2.0 m physical logs (no collectible drops)
+    const longCut = splitPhysicalLogAt(makeTestLog({ lengthM: 4.0 }), 0.5, 'l1', 'l2')!;
+    expect(isCollectibleLogSegment(computeSegmentLengthM(longCut.a))).toBe(false);
+    expect(isCollectibleLogSegment(computeSegmentLengthM(longCut.b))).toBe(false);
+  });
+
+  it('yields existing wood_* inventory items compatible with log chairs and campfire fueling', () => {
+    const chunk = makeTestLog({ woodItem: 'wood_oak', lengthM: 0.55, baseRadiusM: 0.24, tipRadiusM: 0.22 });
+    const count = computeSegmentWoodYield(chunk);
+    const hb = new HotbarState(0);
+    const added = hb.addItem(chunk.woodItem, count, undefined, true);
+    expect(added.added).toBe(count);
+
+    // Select harvested wood -> available for log chair placement
+    hb.selectSlot(added.touchedSlots[0]);
+    expect(hb.getHeldWoodItem()).toBe('wood_oak');
+
+    // Available as campfire fuel (+240s per wood item)
+    const fuel = chooseCampfireFuelItem(hb);
+    expect(fuel).not.toBeNull();
+    expect(fuel!.item).toBe('wood_oak');
+    expect(fuel!.seconds).toBe(CAMPFIRE_WOOD_FUEL_S);
   });
 });

@@ -33,6 +33,7 @@ import type {
   ChoppableStoneCollider,
   ChoppableStumpCollider,
 } from './woodChoppingState';
+import type { WoodTextureLibrary } from './woodTextures';
 import { WeatherSystem, type WeatherState } from './weather';
 
 export interface WorldTextures {
@@ -82,13 +83,14 @@ export class WorldManager {
     sampler: HeightSampler,
     tex: WorldTextures,
     cfg: AppConfig,
+    woodLib?: WoodTextureLibrary,
   ) {
     this.sampler = sampler;
     this.cfg = cfg;
     this.clock = new GameClock(cfg.DEFAULT_START_HOUR, new Date(), cfg.DEFAULT_TIME_SCALE_INDEX);
     this.weather = new WeatherSystem(cfg.CLOUD_COVERAGE);
     this.sky = new SkySystem(scene, tex.sky);
-    this.vegetation = new VegetationSystem(scene, tex.foliage, tex.bark, sampler, cfg, tex.props.boulder);
+    this.vegetation = new VegetationSystem(scene, tex.foliage, tex.bark, sampler, cfg, tex.props.boulder, woodLib);
     this.bakedTrees = new BakedTreeRenderer(scene, tex.foliage, tex.bark, sampler);
     this.vegetation.setTreeObstacleProvider((px, pz, rad, out) => {
       if (this.bakedTrees.hasBakedMap()) {

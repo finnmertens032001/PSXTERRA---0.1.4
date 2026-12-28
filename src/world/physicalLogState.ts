@@ -25,6 +25,12 @@ export const PHYSICAL_LOG_REACH_M = 4.2;
 /** Minimum length for any cut log segment (metres) to prevent degenerate geometry. */
 export const PHYSICAL_LOG_MIN_LEN_M = 0.32;
 
+/** Cut pieces at or below this length (metres) harvest cleanly into collectible inventory wood items. */
+export const PHYSICAL_LOG_COLLECTIBLE_LEN_M = 0.76;
+
+/** Reference length (m) of one collectible firewood log piece (matches woodLib.logGeo). */
+export const COLLECTIBLE_WOOD_REF_LEN_M = 0.44;
+
 /** Hard cap on persisted dynamic physical logs per map to keep saves & frames lightweight. */
 export const PHYSICAL_LOG_MAX_COUNT = 256;
 
@@ -382,6 +388,26 @@ export function canCutAtFraction(segLen: number, t01: number): boolean {
   return lenA >= PHYSICAL_LOG_MIN_LEN_M && lenB >= PHYSICAL_LOG_MIN_LEN_M;
 }
 
+/** True when a cut physical log segment is short enough to become collectible inventory wood. */
+export function isCollectibleLogSegment(segLenM: number): boolean {
+  return Number.isFinite(segLenM) && segLenM > 0 && segLenM <= PHYSICAL_LOG_COLLECTIBLE_LEN_M;
+}
+
+/**
+ * Computes how many collectible inventory wood items (`wood_oak`/`wood_pine`/`wood_birch`)
+ * a physical log segment yields based on its length relative to one cut firewood piece.
+ * Any single collectible cut slice (`<= PHYSICAL_LOG_COLLECTIBLE_LEN_M`) yields exactly 1 item
+ * regardless of trunk thickness; longer segments scale purely by length.
+ */
+export function computeSegmentWoodYield(
+  log: Pick<SavedPhysicalLog, 'lengthM' | 'baseRadiusM' | 'tipRadiusM' | 'bendX' | 'bendY' | 'u0' | 'u1' | 'seed'>,
+): number {
+  const len = Math.max(0, computeSegmentLengthM(log));
+  if (len <= 0.05) return 0;
+  if (len <= PHYSICAL_LOG_COLLECTIBLE_LEN_M) return 1;
+  return clamp(Math.round(len / COLLECTIBLE_WOOD_REF_LEN_M), 2, 8);
+}
+
 /**
  * Splits a physical log at normalized segment fraction `cutFrac01 ∈ (0, 1)` into two completely
  * independent segments preserving exact parent trunk shape, taper, curvature, texture, and species.
@@ -507,6 +533,8 @@ export interface LogRayHit {
   localRadius: number;
   /** True when cutting at `t01` leaves both halves >= PHYSICAL_LOG_MIN_LEN_M. */
   canCut: boolean;
+  /** True when this segment is already short enough (`<= PHYSICAL_LOG_COLLECTIBLE_LEN_M`) to chop into collectible wood items. */
+  canHarvest: boolean;
 }
 
 /**
@@ -645,6 +673,7 @@ export function raycastPhysicalLog(
     tangentZ: wTan.z / tanLen,
     localRadius: sp.radius,
     canCut: canCutAtFraction(segLen, t01),
+    canHarvest: isCollectibleLogSegment(segLen),
   };
 }
 

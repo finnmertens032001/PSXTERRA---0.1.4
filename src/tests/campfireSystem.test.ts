@@ -411,6 +411,14 @@ describe('Placeable wood log stools', () => {
     );
     expect(onStool?.reason).toBe('stool');
 
+    // Placing two stools flush next to each other (~0.56m apart, no 10-20cm gap) is valid
+    const flushStool = evaluateLogStoolPlacement(
+      0, 1.6, 0, 0, -0.65, -0.76, q,
+      [],
+      [{ x: hit!.x + 0.56, y: 0, z: hit!.z }],
+    );
+    expect(flushStool?.valid).toBe(true);
+
     // Water and steep ground are blocked
     expect(evaluateLogStoolPlacement(0, 1.6, 0, 0, -0.65, -0.76, makeFlatQuery({ isWaterAt: () => true }), [], [])?.reason).toBe('water');
     expect(
