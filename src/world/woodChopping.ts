@@ -83,6 +83,7 @@ interface FallingTreeSlot {
   durationS: number;
   impactPlayed: boolean;
   dropCount: number;
+  stickDropCount: number;
   woodItem: WoodItemId;
   leafColorHex: number;
 }
@@ -91,6 +92,7 @@ interface WoodDropSlot {
   active: boolean;
   mesh: THREE.Mesh;
   shadow: THREE.Mesh;
+  baseShadowScale: number;
   woodItem: DropItemId;
   x: number;
   y: number;
@@ -191,11 +193,11 @@ function makeDropShadowTexture(): THREE.CanvasTexture {
       const nx = (x - half) / half;
       const ny = (y - half) / half;
       const dist = Math.hypot(nx * 0.88, ny * 1.15);
-      const a = dist >= 1 ? 0 : Math.pow(1 - dist, 1.5) * 0.52;
+      const a = dist >= 1 ? 0 : Math.pow(1 - dist, 1.5) * 0.62;
       const p = (y * s + x) * 4;
-      d[p] = 10;
-      d[p + 1] = 12;
-      d[p + 2] = 14;
+      d[p] = 0;
+      d[p + 1] = 0;
+      d[p + 2] = 0;
       d[p + 3] = Math.round(a * 255);
     }
   }
@@ -329,9 +331,14 @@ export class WoodChoppingSystem {
     this.shadowTex = makeDropShadowTexture();
     this.sharedShadowMat = new THREE.MeshBasicMaterial({
       map: this.shadowTex,
+      color: 0x000000,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.58,
       depthWrite: false,
+      fog: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.leafSpriteTex = makePixelLeafTexture();
     this.dustSpriteTex = makePixelDustTexture();
@@ -371,6 +378,7 @@ export class WoodChoppingSystem {
         durationS: 1,
         impactPlayed: false,
         dropCount: 1,
+        stickDropCount: 0,
         woodItem: 'wood_oak',
         leafColorHex: 0x4b6a2c,
       });
@@ -390,6 +398,7 @@ export class WoodChoppingSystem {
         active: false,
         mesh,
         shadow,
+        baseShadowScale: 1,
         woodItem: 'wood_oak',
         x: 0,
         y: 0,
@@ -553,6 +562,7 @@ export class WoodChoppingSystem {
     playerX: number,
     playerZ: number,
     dropCount: number,
+    stickDropCount = 0,
   ): void {
     // Find a free pooled falling-tree slot (or recycle oldest active)
     let slot = this.fallingPool[0];
@@ -607,6 +617,7 @@ export class WoodChoppingSystem {
     slot.durationS = computeTreeFallDurationS(info.heightM);
     slot.impactPlayed = false;
     slot.dropCount = Math.max(1, dropCount);
+    slot.stickDropCount = Math.max(0, Math.round(stickDropCount));
     slot.woodItem = woodItem;
     slot.leafColorHex = 0x4b6a2c;
     slot.pivot.visible = true;
@@ -698,16 +709,22 @@ export class WoodChoppingSystem {
     if (woodItem === 'stone') {
       d.mesh.geometry = this.woodLib.stoneGeo;
       d.mesh.material = this.woodLib.stoneMat;
+      d.baseShadowScale = 0.78;
+    } else if (woodItem === 'stick') {
+      d.mesh.geometry = this.woodLib.stickGeo;
+      d.mesh.material = this.woodLib.stickMaterials;
+      d.baseShadowScale = 0.68;
     } else {
       d.mesh.geometry = this.woodLib.logGeo;
       d.mesh.material = this.woodLib.entries[woodItem].materials;
+      d.baseShadowScale = 1.0;
     }
     d.mesh.position.set(x, y, z);
     d.mesh.rotation.set(d.rotX, d.rotY, d.rotZ);
     d.mesh.visible = true;
 
     d.shadow.position.set(x, groundY + 0.035, z);
-    d.shadow.scale.setScalar(woodItem === 'stone' ? 0.78 : 1);
+    d.shadow.scale.setScalar(d.baseShadowScale);
     d.shadow.visible = true;
   }
 
@@ -754,6 +771,16 @@ export class WoodChoppingSystem {
         const ay = this.sampler.heightAt(ax, az) ?? ft.baseY;
         const by = this.sampler.heightAt(bx, bz) ?? ft.baseY;
         this.spawnWoodDropsBurst(ax, ay, az, bx, by, bz, ft.dropCount, ft.woodItem);
+        if (ft.stickDropCount > 0) {
+          // Drop branches/sticks along the upper trunk & crown where branches break free
+          const sx = ax + (bx - ax) * 0.35;
+          const sz = az + (bz - az) * 0.35;
+          const sy = this.sampler.heightAt(sx, sz) ?? ay;
+          const ex = bx + ft.fallDirX * 0.6;
+          const ez = bz + ft.fallDirZ * 0.6;
+          const ey = this.sampler.heightAt(ex, ez) ?? by;
+          this.spawnWoodDropsBurst(sx, sy, sz, ex, ey, ez, ft.stickDropCount, 'stick');
+        }
         this.spawnHitSplinters((ax + bx) * 0.5, (ay + by) * 0.5 + 0.4, (az + bz) * 0.5, 0, 1, 0, 6, 'wood', ft.woodItem);
 
         ft.active = false;
@@ -842,7 +869,7 @@ export class WoodChoppingSystem {
       d.mesh.rotation.set(d.rotX, d.rotY, d.rotZ);
 
       const heightAbove = Math.max(0, d.y + hoverY - d.groundY);
-      const sScale = Math.max(0.48, 1.0 - heightAbove * 0.28);
+      const sScale = Math.max(0.48, 1.0 - heightAbove * 0.28) * d.baseShadowScale;
       if (movedXZ) d.shadow.position.set(d.x, d.groundY + 0.035, d.z);
       d.shadow.scale.set(sScale, 1, sScale);
     }

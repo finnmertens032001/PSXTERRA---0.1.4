@@ -409,6 +409,37 @@ export interface SavedPlacedTorch {
   attachedTreeId?: number;
 }
 
+/** Persisted placed campfire record saved with the map and .psxmap archives. */
+export interface SavedCampfire {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  yawOffset: number;
+  /** Remaining burn time in seconds (0..1200). */
+  fuel: number;
+  lit: boolean;
+}
+
+export interface SavedLogStool {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  yawOffset: number;
+  woodItem: 'wood_oak' | 'wood_pine' | 'wood_birch';
+  /** Handmade stool shape variant [0..4]. */
+  variant: number;
+  /** Deterministic per-stool size/lean/shade variation seed. */
+  seed: number;
+}
+
 /** Pure scenery-only outside landscape snapshot extending past each edge of the playable map. */
 export interface OuterLandscapeData {
   /** How far past each edge the outer ring extends (m), typically 8000 m. */
@@ -485,6 +516,10 @@ export interface GeneratedMapData {
   playerState?: SavedPlayerState;
   /** Placed torches persisted with the map (optional for backward compatibility). */
   placedTorches?: SavedPlacedTorch[];
+  /** Placed campfires persisted with the map (optional for backward compatibility). */
+  placedCampfires?: SavedCampfire[];
+  /** Placed wood log stools persisted with the map (optional for backward compatibility). */
+  placedLogStools?: SavedLogStool[];
   /** Remaining torch count in hotbar slot 1 (0..100, defaults to 16). */
   torchCount?: number;
   /** Full hotbar slots 1..9 snapshot (supports stacked wood & torches up to 100 each). */

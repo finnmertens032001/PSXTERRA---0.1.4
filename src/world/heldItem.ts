@@ -21,8 +21,14 @@ import {
 } from './woodTypes';
 import { isStoneToolItemId, type StoneToolItemId } from './hotbarState';
 import { createStoneToolLibrary, type StoneToolLibrary } from './stoneTools';
+import { buildHeldCampfireKitGroup } from './campfireMesh';
+import {
+  buildFireStoneTexture,
+  buildFirewoodBarkTexture,
+  buildFirewoodCapTexture,
+} from './campfireTextures';
 
-export type HeldHandItemId = WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId;
+export type HeldHandItemId = 'campfire' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId;
 
 export interface HeldItemUpdateContext {
   item: HeldHandItemId | null;
@@ -47,6 +53,9 @@ export class HeldItemSystem {
   private readonly floorMesh: THREE.Mesh;
   private readonly stickMesh: THREE.Mesh;
   private readonly stoneMesh: THREE.Mesh;
+  private readonly campfireGroup: THREE.Group;
+  private readonly campfireTexs: THREE.CanvasTexture[];
+  private readonly campfireMats: THREE.MeshLambertMaterial[];
   private readonly stoneTools: StoneToolLibrary;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
@@ -91,6 +100,20 @@ export class HeldItemSystem {
     this.stoneMesh.scale.set(0.92, 0.92, 0.92);
     this.stoneMesh.visible = false;
 
+    const cfBarkTex = buildFirewoodBarkTexture();
+    const cfCapTex = buildFirewoodCapTexture();
+    const cfStoneTex = buildFireStoneTexture();
+    const cfBarkMat = new THREE.MeshLambertMaterial({ map: cfBarkTex });
+    const cfCapMat = new THREE.MeshLambertMaterial({ map: cfCapTex });
+    const cfStoneMat = new THREE.MeshLambertMaterial({ map: cfStoneTex });
+    this.campfireTexs = [cfBarkTex, cfCapTex, cfStoneTex];
+    this.campfireMats = [cfBarkMat, cfCapMat, cfStoneMat];
+    this.campfireGroup = buildHeldCampfireKitGroup(cfBarkMat, cfCapMat, cfStoneMat);
+    this.campfireGroup.scale.setScalar(1.05);
+    this.campfireGroup.position.set(0.0, -0.02, 0.0);
+    this.campfireGroup.rotation.set(0.08, -0.35, 0.10);
+    this.campfireGroup.visible = false;
+
     this.stoneTools = createStoneToolLibrary();
     // Single-mesh tools already have -Z = forward edge/tip and +Y = up.
     // Scale down and pull slightly back/left so the entire handle, painted X-rope, and blade fit cleanly in view.
@@ -116,6 +139,7 @@ export class HeldItemSystem {
       this.floorMesh,
       this.stickMesh,
       this.stoneMesh,
+      this.campfireGroup,
       this.stoneTools.swordMesh,
       this.stoneTools.axeMesh,
       this.stoneTools.pickaxeMesh,
@@ -147,11 +171,14 @@ export class HeldItemSystem {
       this.floorMesh.visible = false;
       this.stickMesh.visible = false;
       this.stoneMesh.visible = false;
+      this.campfireGroup.visible = false;
       this.stoneTools.swordMesh.visible = false;
       this.stoneTools.axeMesh.visible = false;
       this.stoneTools.pickaxeMesh.visible = false;
 
-      if (targetItem === 'stone') {
+      if (targetItem === 'campfire') {
+        this.campfireGroup.visible = true;
+      } else if (targetItem === 'stone') {
         this.stoneMesh.visible = true;
       } else if (targetItem === 'stick') {
         this.stickMesh.visible = true;
@@ -269,5 +296,11 @@ export class HeldItemSystem {
   dispose(): void {
     this.pivot.visible = false;
     this.stoneTools.dispose();
+    const geos = this.campfireGroup.userData.geometries as THREE.BufferGeometry[] | undefined;
+    if (geos) {
+      for (const g of geos) g.dispose();
+    }
+    for (const m of this.campfireMats) m.dispose();
+    for (const t of this.campfireTexs) t.dispose();
   }
 }

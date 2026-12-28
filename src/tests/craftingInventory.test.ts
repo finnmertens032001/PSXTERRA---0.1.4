@@ -6,12 +6,6 @@ import {
   getMaxCraftTimes,
 } from '../world/craftingState';
 import { BAG_SLOT_COUNT, HotbarState, MAX_ITEM_STACK } from '../world/hotbarState';
-import {
-  PLANK_ITEM_IDS,
-  PLANK_TO_FLOOR_ID,
-  WOOD_ITEM_IDS,
-  WOOD_TO_PLANK_ID,
-} from '../world/woodTypes';
 import { getCurrentUiTheme, loadUiTheme } from '../ui/theme';
 
 describe('Dark Glass default theme', () => {
@@ -63,112 +57,57 @@ describe('Backpack inventory & slot transfers', () => {
   });
 });
 
-describe('Crafting recipes (exact user list only)', () => {
-  it('contains 3 plank recipes, 1 stick recipe, 3 wooden floor recipes, and 3 stone tool recipes', () => {
-    expect(CRAFTING_RECIPES.length).toBe(10);
-    expect(CRAFTING_RECIPES.some((r) => r.outputItem === 'torch')).toBe(false);
-    expect(CRAFTING_RECIPES.filter((r) => r.category === 'plank').length).toBe(3);
-    expect(CRAFTING_RECIPES.filter((r) => r.category === 'stick').length).toBe(1);
-    expect(CRAFTING_RECIPES.filter((r) => r.category === 'floor').length).toBe(3);
-    expect(CRAFTING_RECIPES.filter((r) => r.category === 'tool').length).toBe(3);
+describe('Crafting recipes (simplified to Campfire Kit only)', () => {
+  it('exposes ONLY the Campfire Kit recipe (4 Sticks + 4 Stones)', () => {
+    expect(CRAFTING_RECIPES.length).toBe(1);
+    const recipe = CRAFTING_RECIPES[0];
+    expect(recipe.id).toBe('craft_campfire');
+    expect(recipe.title).toBe('Campfire Kit');
+    expect(recipe.category).toBe('camp');
+    expect(recipe.outputItem).toBe('campfire');
+    expect(recipe.outputCount).toBe(1);
+    expect(recipe.ingredients).toEqual([
+      { kind: 'stick', label: 'Stick', count: 4 },
+      { kind: 'stone', label: 'Stone', count: 4 },
+    ]);
+    expect(CRAFTING_RECIPES.some((r) => r.outputItem === 'stick')).toBe(false);
+    expect(CRAFTING_RECIPES.some((r) => r.category === 'plank')).toBe(false);
+    expect(CRAFTING_RECIPES.some((r) => r.category === 'floor')).toBe(false);
+    expect(CRAFTING_RECIPES.some((r) => r.category === 'tool')).toBe(false);
   });
 
-  it('crafts 1 wood into 5 matching planks for every tree color', () => {
-    for (const woodId of WOOD_ITEM_IDS) {
-      const plankId = WOOD_TO_PLANK_ID[woodId];
-      const recipe = CRAFTING_RECIPES.find((r) => r.outputItem === plankId)!;
-      expect(recipe).toBeDefined();
-      expect(recipe.outputCount).toBe(5);
-      expect(recipe.ingredients).toEqual([{ kind: woodId, label: expect.any(String), count: 1 }]);
-
-      const state = new HotbarState(0, 0);
-      state.addItem(woodId, 2);
-      expect(getMaxCraftTimes(state, recipe)).toBe(2);
-      const res = craftRecipe(state, recipe, 1);
-      expect(res.ok).toBe(true);
-      expect(res.craftedCount).toBe(5);
-      expect(state.getInventoryItemCount(woodId)).toBe(1);
-      expect(state.getInventoryItemCount(plankId)).toBe(5);
-    }
-  });
-
-  it('crafts 1 any plank into 5 sticks, consuming backpack first', () => {
-    const stickRecipe = CRAFTING_RECIPES.find((r) => r.outputItem === 'stick')!;
-    expect(stickRecipe.outputCount).toBe(5);
-
+  it('crafts Campfire Kit consuming sticks and stones across backpack and hotbar', () => {
+    const recipe = CRAFTING_RECIPES[0];
     const state = new HotbarState(0, 0);
-    state.addItem('plank_pine', 1);
-    state.bagSlots[0] = { index: 0, item: 'plank_birch', label: 'Birch Plank', count: 2, maxCount: 100 };
+    state.addItem('stick', 2);
+    state.bagSlots[0] = { index: 0, item: 'stick', label: 'Stick', count: 6, maxCount: 100 };
+    state.addItem('stone', 8);
 
-    expect(canCraftRecipe(state, stickRecipe)).toBe(true);
-    expect(getMaxCraftTimes(state, stickRecipe)).toBe(3);
+    expect(canCraftRecipe(state, recipe)).toBe(true);
+    expect(getMaxCraftTimes(state, recipe)).toBe(2);
 
-    const res = craftRecipe(state, stickRecipe, 1);
+    const res = craftRecipe(state, recipe, 1);
     expect(res.ok).toBe(true);
-    expect(res.craftedCount).toBe(5);
-    expect(state.getInventoryItemCount('stick')).toBe(5);
-    // Backpack plank consumed first
-    expect(state.bagSlots[0].count).toBe(1);
-    expect(state.slots[1].count).toBe(1);
+    expect(res.craftedCount).toBe(1);
+    expect(state.getInventoryItemCount('campfire')).toBe(1);
+    expect(state.getInventoryItemCount('stick')).toBe(4);
+    expect(state.getInventoryItemCount('stone')).toBe(4);
+    // Backpack sticks consumed first
+    expect(state.bagSlots[0].count).toBe(2);
   });
 
-  it('crafts 3 matching planks into 1 wooden floor for every tree color', () => {
-    for (const plankId of PLANK_ITEM_IDS) {
-      const floorId = PLANK_TO_FLOOR_ID[plankId];
-      const recipe = CRAFTING_RECIPES.find((r) => r.outputItem === floorId)!;
-      expect(recipe).toBeDefined();
-      expect(recipe.outputCount).toBe(1);
-      expect(recipe.ingredients).toEqual([{ kind: plankId, label: expect.any(String), count: 3 }]);
-
-      const state = new HotbarState(0, 0);
-      state.addItem(plankId, 5);
-      expect(getMaxCraftTimes(state, recipe)).toBe(1);
-
-      const res = craftRecipe(state, recipe, 1);
-      expect(res.ok).toBe(true);
-      expect(res.craftedCount).toBe(1);
-      expect(state.getInventoryItemCount(plankId)).toBe(2);
-      expect(state.getInventoryItemCount(floorId)).toBe(1);
-      expect(canCraftRecipe(state, recipe)).toBe(false);
-    }
-  });
-
-  it('crafts stone sword (1 stick + 2 stones), stone axe (1 stick + 3 stones), and stone pickaxe (1 stick + 3 stones)', () => {
-    const specs = [
-      { id: 'stone_sword' as const, stones: 2 },
-      { id: 'stone_axe' as const, stones: 3 },
-      { id: 'stone_pickaxe' as const, stones: 3 },
-    ];
-
-    for (const spec of specs) {
-      const recipe = CRAFTING_RECIPES.find((r) => r.outputItem === spec.id)!;
-      expect(recipe).toBeDefined();
-      expect(recipe.category).toBe('tool');
-      expect(recipe.outputCount).toBe(1);
-      expect(recipe.ingredients).toEqual([
-        { kind: 'stick', label: 'Stick', count: 1 },
-        { kind: 'stone', label: 'Stone', count: spec.stones },
-      ]);
-
-      const state = new HotbarState(0, 0);
-      state.addItem('stick', 1);
-      state.addItem('stone', spec.stones - 1);
-      expect(canCraftRecipe(state, recipe)).toBe(false);
-
-      state.addItem('stone', 1);
-      expect(canCraftRecipe(state, recipe)).toBe(true);
-      const res = craftRecipe(state, recipe, 1);
-      expect(res.ok).toBe(true);
-      expect(res.craftedCount).toBe(1);
-      expect(state.getInventoryItemCount('stick')).toBe(0);
-      expect(state.getInventoryItemCount('stone')).toBe(0);
-      expect(state.getInventoryItemCount(spec.id)).toBe(1);
-
-      // Snapshot round-trip preserves stone tool
-      const snap = state.getSlotsSnapshot();
-      const loaded = new HotbarState(0, 0);
-      loaded.loadSlotsSnapshot(snap);
-      expect(loaded.getInventoryItemCount(spec.id)).toBe(1);
-    }
+  it('retains existing stone tool, plank, floor, and stick item snapshot persistence', () => {
+    const state = new HotbarState(0, 0);
+    state.addItem('stone_axe', 1);
+    state.addItem('floor_oak', 2);
+    state.addItem('plank_pine', 3);
+    state.addItem('stick', 5);
+    const snap = state.getSlotsSnapshot();
+    const loaded = new HotbarState(0, 0);
+    loaded.loadSlotsSnapshot(snap);
+    expect(loaded.getInventoryItemCount('stone_axe')).toBe(1);
+    expect(loaded.getInventoryItemCount('floor_oak')).toBe(2);
+    expect(loaded.getInventoryItemCount('plank_pine')).toBe(3);
+    expect(loaded.getInventoryItemCount('stick')).toBe(5);
   });
 });

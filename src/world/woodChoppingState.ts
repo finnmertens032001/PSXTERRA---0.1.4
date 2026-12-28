@@ -29,8 +29,8 @@ export const WOOD_PICKUP_PULL_RADIUS_M = 2.6;
 export const WOOD_PICKUP_COLLECT_RADIUS_M = 1.05;
 export const WOOD_DROP_MAX_ACTIVE = 128;
 
-export type ChopTargetKind = 'tree' | 'log' | 'stump' | 'stone';
-export type DropItemId = WoodItemId | 'stone';
+export type ChopTargetKind = 'tree' | 'log' | 'stump' | 'stone' | 'campfire' | 'log_stool';
+export type DropItemId = WoodItemId | 'stone' | 'stick';
 
 /** Returns swing cooldown in seconds for the currently held item against the given target kind. */
 export function getChopCooldownForItem(
@@ -154,6 +154,21 @@ export function computeTreeDropCount(heightM: number, trunkRadiusM: number): num
   return Math.max(2, Math.min(14, Math.round(raw)));
 }
 
+/**
+ * Computes branch/stick drops from a felled tree proportionally to tree size.
+ * - Small/thin trees drop 3 sticks
+ * - Medium trees drop 4 sticks
+ * - Tall/thick old-growth trees drop 5 sticks
+ */
+export function computeTreeStickDropCount(heightM: number, trunkRadiusM: number): number {
+  const h = Math.max(1.5, Number.isFinite(heightM) ? heightM : 8);
+  const r = Math.max(0.08, Number.isFinite(trunkRadiusM) ? trunkRadiusM : 0.25);
+  const crownProxy = Math.pow(r / 0.28, 0.8) * Math.pow(h / 10.0, 0.9);
+  if (crownProxy < 0.78) return 3;
+  if (crownProxy < 1.38) return 4;
+  return 5;
+}
+
 /** Computes hits required to fell a tree based on its height and trunk thickness. */
 export function computeTreeMaxHp(heightM: number, trunkRadiusM: number): number {
   const h = Math.max(1.5, Number.isFinite(heightM) ? heightM : 8);
@@ -194,13 +209,15 @@ export function computeStumpMaxHp(heightM: number, radiusM: number): number {
 
 export function computeTargetMaxHp(hit: ChopTargetHit): number {
   if (hit.kind === 'stone') return 1;
+  if (hit.kind === 'campfire' || hit.kind === 'log_stool') return 2;
   if (hit.kind === 'tree') return computeTreeMaxHp(hit.heightM, hit.radiusM);
   if (hit.kind === 'log') return computeLogMaxHp(hit.lengthM ?? 2.5, hit.radiusM);
   return computeStumpMaxHp(hit.heightM, hit.radiusM);
 }
 
 export function computeTargetDropCount(hit: ChopTargetHit): number {
-  if (hit.kind === 'stone') return 1;
+  if (hit.kind === 'stone' || hit.kind === 'log_stool') return 1;
+  if (hit.kind === 'campfire') return 0;
   if (hit.kind === 'tree') return computeTreeDropCount(hit.heightM, hit.radiusM);
   if (hit.kind === 'log') return computeLogDropCount(hit.lengthM ?? 2.5, hit.radiusM);
   return computeStumpDropCount(hit.heightM, hit.radiusM);

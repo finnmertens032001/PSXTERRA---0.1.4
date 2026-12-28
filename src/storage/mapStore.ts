@@ -3,6 +3,9 @@
  * Backward-compatible reading of v2/v3/v4 saved maps (flags old saves for automatic regeneration).
  */
 
+import { CAMPFIRE_MAX_FUEL_S } from '../world/campfireState';
+import { LOG_STOOL_VARIANT_COUNT } from '../world/logStoolState';
+import { isWoodItemId } from '../world/woodTypes';
 import type { ClimateKind } from '../world/climate';
 import {
   MAP_DATA_VERSION,
@@ -11,20 +14,32 @@ import {
   type GeneratedMapData,
   type MapPreviewData,
   type OuterLandscapeData,
+  type SavedCampfire,
+  type SavedLogStool,
   type SavedMapMeta,
   type SavedPlacedTorch,
   type SavedPlayerState,
 } from '../terrain/mapTypes';
 
 const DB_NAME = 'psx-saved-maps';
-const DB_VERSION = 2;
+const DB_VERSION = 4;
 const META_STORE = 'meta';
 const DATA_STORE = 'data';
 const TORCH_STORE = 'torches';
+const CAMPFIRE_STORE = 'campfires';
+const LOG_STOOL_STORE = 'logStools';
 
 interface StoredTorchState {
   placedTorches: SavedPlacedTorch[];
   torchCount: number;
+}
+
+interface StoredCampfireState {
+  placedCampfires: SavedCampfire[];
+}
+
+interface StoredLogStoolState {
+  placedLogStools: SavedLogStool[];
 }
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -37,6 +52,8 @@ function openDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(META_STORE)) db.createObjectStore(META_STORE, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(DATA_STORE)) db.createObjectStore(DATA_STORE);
         if (!db.objectStoreNames.contains(TORCH_STORE)) db.createObjectStore(TORCH_STORE);
+        if (!db.objectStoreNames.contains(CAMPFIRE_STORE)) db.createObjectStore(CAMPFIRE_STORE);
+        if (!db.objectStoreNames.contains(LOG_STOOL_STORE)) db.createObjectStore(LOG_STOOL_STORE);
       };
       req.onerror = () => resolve(null);
       req.onsuccess = () => resolve(req.result);
@@ -94,11 +111,19 @@ export async function saveMapToDb(name: string, data: GeneratedMapData, existing
         ? Math.max(0, Math.min(100, Math.floor(data.torchCount)))
         : 16,
   };
+  const campfireState: StoredCampfireState = {
+    placedCampfires: sanitizePlacedCampfires(data.placedCampfires),
+  };
+  const logStoolState: StoredLogStoolState = {
+    placedLogStools: sanitizePlacedLogStools(data.placedLogStools),
+  };
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([META_STORE, DATA_STORE, TORCH_STORE], 'readwrite');
+    const tx = db.transaction([META_STORE, DATA_STORE, TORCH_STORE, CAMPFIRE_STORE, LOG_STOOL_STORE], 'readwrite');
     tx.objectStore(META_STORE).put(meta);
     tx.objectStore(DATA_STORE).put(data, id);
     tx.objectStore(TORCH_STORE).put(torchState, id);
+    tx.objectStore(CAMPFIRE_STORE).put(campfireState, id);
+    tx.objectStore(LOG_STOOL_STORE).put(logStoolState, id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('Failed to save map'));
   });
@@ -112,14 +137,18 @@ export async function loadMapFromDb(
   if (!db) return null;
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction([META_STORE, DATA_STORE, TORCH_STORE], 'readonly');
+      const tx = db.transaction([META_STORE, DATA_STORE, TORCH_STORE, CAMPFIRE_STORE, LOG_STOOL_STORE], 'readonly');
       const metaReq = tx.objectStore(META_STORE).get(id);
       const dataReq = tx.objectStore(DATA_STORE).get(id);
       const torchReq = tx.objectStore(TORCH_STORE).get(id);
+      const campfireReq = tx.objectStore(CAMPFIRE_STORE).get(id);
+      const stoolReq = tx.objectStore(LOG_STOOL_STORE).get(id);
       tx.oncomplete = () => {
         const meta = metaReq.result as SavedMapMeta | undefined;
         const data = dataReq.result as GeneratedMapData | undefined;
         const torchState = torchReq.result as StoredTorchState | undefined;
+        const campfireState = campfireReq.result as StoredCampfireState | undefined;
+        const stoolState = stoolReq.result as StoredLogStoolState | undefined;
         if (meta && data && data.colorTintRgb && data.bankMask && data.bankWeight) {
           data.lakes = data.lakes ?? [];
           data.waterEdits = data.waterEdits ?? [];
@@ -149,6 +178,16 @@ export async function loadMapFromDb(
               typeof data.torchCount === 'number' && Number.isFinite(data.torchCount)
                 ? Math.max(0, Math.min(100, Math.floor(data.torchCount)))
                 : 16;
+          }
+          if (campfireState && Array.isArray(campfireState.placedCampfires)) {
+            data.placedCampfires = sanitizePlacedCampfires(campfireState.placedCampfires);
+          } else {
+            data.placedCampfires = sanitizePlacedCampfires(data.placedCampfires);
+          }
+          if (stoolState && Array.isArray(stoolState.placedLogStools)) {
+            data.placedLogStools = sanitizePlacedLogStools(stoolState.placedLogStools);
+          } else {
+            data.placedLogStools = sanitizePlacedLogStools(data.placedLogStools);
           }
           data.preview.lakes = data.preview.lakes ?? [];
           data.preview.editMetas = data.preview.editMetas ?? [];
@@ -252,14 +291,138 @@ export async function updateTorchSaveStateInDb(
   });
 }
 
+/** Validates, deduplicates, and clamps persisted campfire records (forces lit=false when fuel<=0). */
+export function sanitizePlacedCampfires(raw: unknown): SavedCampfire[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedCampfire[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i] as Partial<SavedCampfire> | null | undefined;
+    if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) continue;
+    if (
+      typeof item.x !== 'number' || !Number.isFinite(item.x) ||
+      typeof item.y !== 'number' || !Number.isFinite(item.y) ||
+      typeof item.z !== 'number' || !Number.isFinite(item.z)
+    ) {
+      continue;
+    }
+    seen.add(item.id);
+    const nx = typeof item.nx === 'number' && Number.isFinite(item.nx) ? item.nx : 0;
+    const ny = typeof item.ny === 'number' && Number.isFinite(item.ny) ? item.ny : 1;
+    const nz = typeof item.nz === 'number' && Number.isFinite(item.nz) ? item.nz : 0;
+    const len = Math.hypot(nx, ny, nz);
+    const rawFuel = typeof item.fuel === 'number' && Number.isFinite(item.fuel) ? item.fuel : 0;
+    const fuel = Math.max(0, Math.min(CAMPFIRE_MAX_FUEL_S, rawFuel));
+    out.push({
+      id: item.id,
+      x: item.x,
+      y: item.y,
+      z: item.z,
+      nx: len > 1e-4 ? nx / len : 0,
+      ny: len > 1e-4 ? ny / len : 1,
+      nz: len > 1e-4 ? nz / len : 0,
+      yawOffset: typeof item.yawOffset === 'number' && Number.isFinite(item.yawOffset) ? item.yawOffset : 0,
+      fuel,
+      lit: Boolean(item.lit && fuel > 0),
+    });
+  }
+  return out;
+}
+
+/** Writes ONLY placedCampfires to the lightweight CAMPFIRE_STORE (never touches the full map). */
+export async function updateCampfireSaveStateInDb(
+  id: string,
+  placedCampfires: SavedCampfire[],
+): Promise<boolean> {
+  const db = await openDb();
+  if (!db) return false;
+  const payload: StoredCampfireState = {
+    placedCampfires: sanitizePlacedCampfires(placedCampfires),
+  };
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(CAMPFIRE_STORE, 'readwrite');
+      tx.objectStore(CAMPFIRE_STORE).put(payload, id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/** Validates and deduplicates persisted placed wood log stools. */
+export function sanitizePlacedLogStools(raw: unknown): SavedLogStool[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedLogStool[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i] as Partial<SavedLogStool> | null | undefined;
+    if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) continue;
+    if (
+      typeof item.x !== 'number' || !Number.isFinite(item.x) ||
+      typeof item.y !== 'number' || !Number.isFinite(item.y) ||
+      typeof item.z !== 'number' || !Number.isFinite(item.z)
+    ) {
+      continue;
+    }
+    seen.add(item.id);
+    const nx = typeof item.nx === 'number' && Number.isFinite(item.nx) ? item.nx : 0;
+    const ny = typeof item.ny === 'number' && Number.isFinite(item.ny) ? item.ny : 1;
+    const nz = typeof item.nz === 'number' && Number.isFinite(item.nz) ? item.nz : 0;
+    const len = Math.hypot(nx, ny, nz);
+    const woodItem = isWoodItemId(item.woodItem) ? item.woodItem : 'wood_oak';
+    const rawVar = typeof item.variant === 'number' && Number.isFinite(item.variant) ? Math.floor(item.variant) : 0;
+    const variant = ((rawVar % LOG_STOOL_VARIANT_COUNT) + LOG_STOOL_VARIANT_COUNT) % LOG_STOOL_VARIANT_COUNT;
+    const seed = typeof item.seed === 'number' && Number.isFinite(item.seed) ? item.seed : 0.5;
+    out.push({
+      id: item.id,
+      x: item.x,
+      y: item.y,
+      z: item.z,
+      nx: len > 1e-4 ? nx / len : 0,
+      ny: len > 1e-4 ? ny / len : 1,
+      nz: len > 1e-4 ? nz / len : 0,
+      yawOffset: typeof item.yawOffset === 'number' && Number.isFinite(item.yawOffset) ? item.yawOffset : 0,
+      woodItem,
+      variant,
+      seed,
+    });
+  }
+  return out;
+}
+
+/** Writes ONLY placedLogStools to the lightweight LOG_STOOL_STORE. */
+export async function updateLogStoolSaveStateInDb(
+  id: string,
+  placedLogStools: SavedLogStool[],
+): Promise<boolean> {
+  const db = await openDb();
+  if (!db) return false;
+  const payload: StoredLogStoolState = {
+    placedLogStools: sanitizePlacedLogStools(placedLogStools),
+  };
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(LOG_STOOL_STORE, 'readwrite');
+      tx.objectStore(LOG_STOOL_STORE).put(payload, id);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 export async function deleteMapFromDb(id: string): Promise<void> {
   const db = await openDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
-    const tx = db.transaction([META_STORE, DATA_STORE, TORCH_STORE], 'readwrite');
+    const tx = db.transaction([META_STORE, DATA_STORE, TORCH_STORE, CAMPFIRE_STORE], 'readwrite');
     tx.objectStore(META_STORE).delete(id);
     tx.objectStore(DATA_STORE).delete(id);
     tx.objectStore(TORCH_STORE).delete(id);
+    tx.objectStore(CAMPFIRE_STORE).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => resolve();
   });
@@ -455,6 +618,8 @@ interface ExportedMapFileV5 {
     outerLandscape?: SerializedOuterLandscape;
     playerState?: SavedPlayerState;
     placedTorches?: SavedPlacedTorch[];
+    placedCampfires?: SavedCampfire[];
+    placedLogStools?: SavedLogStool[];
     torchCount?: number;
     preview: {
       gridSize: number;
@@ -590,6 +755,8 @@ export function serializeMapPayload(meta: SavedMapMeta, data: GeneratedMapData):
       outerLandscape: serializeOuterLandscape(data.outerLandscape),
       playerState: data.playerState ? { ...data.playerState } : undefined,
       placedTorches: data.placedTorches ? data.placedTorches.map((t) => ({ ...t })) : [],
+      placedCampfires: sanitizePlacedCampfires(data.placedCampfires),
+      placedLogStools: sanitizePlacedLogStools(data.placedLogStools),
       torchCount:
         typeof data.torchCount === 'number' && Number.isFinite(data.torchCount)
           ? Math.max(0, Math.min(16, Math.floor(data.torchCount)))
@@ -732,6 +899,8 @@ export function deserializeMapPayload(text: string): { meta: SavedMapMeta; data:
     outerLandscape: deserializeOuterLandscape(parsed.data.outerLandscape),
     playerState: parsed.data.playerState ? { ...parsed.data.playerState } : undefined,
     placedTorches: sanitizePlacedTorches(parsed.data.placedTorches),
+    placedCampfires: sanitizePlacedCampfires(parsed.data.placedCampfires),
+    placedLogStools: sanitizePlacedLogStools(parsed.data.placedLogStools),
     torchCount:
       typeof parsed.data.torchCount === 'number' && Number.isFinite(parsed.data.torchCount)
         ? Math.max(0, Math.min(16, Math.floor(parsed.data.torchCount)))

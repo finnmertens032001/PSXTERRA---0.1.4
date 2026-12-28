@@ -24,7 +24,7 @@ export interface InputState {
 
 const DOUBLE_TAP_WINDOW_MS = 280;
 
-export type HotkeyName = 'fly' | 'pause' | 'biomes' | 'weather' | 'torchToggle' | 'torchRotate';
+export type HotkeyName = 'fly' | 'pause' | 'biomes' | 'weather' | 'torchToggle' | 'torchRotate' | 'campfireFuel';
 export type MouseActionName = 'primary' | 'secondary';
 
 export class PlayerControls {
@@ -32,6 +32,7 @@ export class PlayerControls {
   private readonly listeners = new Map<HotkeyName, Set<() => void>>();
   private readonly mouseListeners = new Map<MouseActionName, Set<() => void>>();
   private readonly onLockChangeCb?: (locked: boolean) => void;
+  private flyGuardCb: (() => boolean) | null = null;
   private lockGuardUntilMs = 0;
   yaw = -0.35;
   pitch = -0.08;
@@ -117,8 +118,12 @@ export class PlayerControls {
           break;
         case 'KeyF':
           if (!e.repeat) {
-            this.flyMode = !this.flyMode;
-            this.emit('fly');
+            if (this.flyGuardCb && this.flyGuardCb()) {
+              this.emit('campfireFuel');
+            } else {
+              this.flyMode = !this.flyMode;
+              this.emit('fly');
+            }
           }
           break;
         case 'Escape':
@@ -281,6 +286,11 @@ export class PlayerControls {
       this.listeners.set(name, set);
     }
     set.add(cb);
+  }
+
+  /** Allows contextual interactions (e.g. refueling an aimed campfire) to claim the F key cleanly. */
+  setFlyGuard(fn: (() => boolean) | null): void {
+    this.flyGuardCb = fn;
   }
 
   /** Delays mouse place/break actions briefly after closing a menu or locking pointer. */

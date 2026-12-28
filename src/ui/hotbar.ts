@@ -17,6 +17,7 @@ import {
   makeStonePickaxeIconDataUrl,
   makeStoneSwordIconDataUrl,
 } from '../world/stoneTools';
+import { makeCampfireIconDataUrl } from '../world/campfireTextures';
 import {
   FLOOR_ITEM_IDS,
   FLOOR_TO_WOOD_ID,
@@ -230,6 +231,7 @@ export class HotbarUI {
   private readonly lastRenderedCount: number[] = [];
   private readonly labelEl: HTMLElement;
   private readonly torchIconUrl: string;
+  private readonly campfireIconUrl: string;
   private readonly stickIconUrl: string;
   private readonly stoneIconUrl: string;
   private readonly stoneSwordIconUrl: string;
@@ -251,6 +253,7 @@ export class HotbarUI {
     this.normalBgUrl = makeSlotBgDataUrl(false, theme);
     this.selectedBgUrl = makeSlotBgDataUrl(true, theme);
     this.torchIconUrl = makeTorchIconDataUrl();
+    this.campfireIconUrl = makeCampfireIconDataUrl();
     this.stickIconUrl = makeStickIconDataUrl();
     this.stoneIconUrl = makeStoneIconDataUrl();
     this.stoneSwordIconUrl = makeStoneSwordIconDataUrl();
@@ -357,6 +360,7 @@ export class HotbarUI {
 
   getItemIconUrl(item: HotbarItemId | null): string | null {
     if (item === 'torch') return this.torchIconUrl;
+    if (item === 'campfire') return this.campfireIconUrl;
     if (item === 'stick') return this.stickIconUrl;
     if (item === 'stone') return this.stoneIconUrl;
     if (item === 'stone_sword') return this.stoneSwordIconUrl;

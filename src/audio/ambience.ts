@@ -1,12 +1,19 @@
 /**
  * Pure synthesized Web Audio API ambience (zero external audio files):
- * - Wind noise band-passed & modulated by global wind speed
- * - River/water rushing noise scaling with distance to nearby water
- * - Subtle daytime birdsong chirps & nighttime cricket pulses
+ * - Mathematically seamless 12–16s stereo circular-crossfaded noise beds
+ * - Distinct Day, Night (quiet + slow wind + owls), Forest (canopy + leaf rustle),
+ *   High Mountain Top (strong ridge wind + howl, sparse birds), and Day/Night Rain
+ * - River/water rushing noise scaling with distance (preserved unchanged)
+ * - Multi-note birdsong, nocturnal tawny owl hoots, and rhythmic night crickets
  * - Surface-aware multi-layer footsteps (14 physical ground materials)
  * Unlocked strictly on user gesture; respects master volume and mute state.
  */
 
+import {
+  computeAmbienceMix,
+  fillSeamlessCrossfadeNoise,
+  type SeamlessNoiseKind,
+} from './ambienceMixer';
 import {
   FootstepEngine,
   type CanonicalFootstepMaterial,
@@ -21,16 +28,38 @@ export class AmbienceAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private envFilter: BiquadFilterNode | null = null;
-  private windGain: GainNode | null = null;
-  private windFilter: BiquadFilterNode | null = null;
+  // Daytime open valley / meadow ambience
+  private openDayAirGain: GainNode | null = null;
+  private openDayWindGain: GainNode | null = null;
+  private openDayWindFilter: BiquadFilterNode | null = null;
+  // Nighttime hushed air + slow wind
+  private nightQuietAirGain: GainNode | null = null;
+  private nightSlowWindGain: GainNode | null = null;
+  private nightSlowWindFilter: BiquadFilterNode | null = null;
+  // Forest canopy + leaf/pine-needle rustle
+  private forestCanopyGain: GainNode | null = null;
+  private forestCanopyFilter: BiquadFilterNode | null = null;
+  private forestLeafRustleGain: GainNode | null = null;
+  private forestLeafRustleFilter: BiquadFilterNode | null = null;
+  // High mountain top rushing wind + resonant howl
+  private mountainWindGain: GainNode | null = null;
+  private mountainWindFilter: BiquadFilterNode | null = null;
+  private mountainHowlGain: GainNode | null = null;
+  private mountainHowlFilter: BiquadFilterNode | null = null;
+  // Rain day & night beds
+  private rainDayGain: GainNode | null = null;
+  private rainDayLowFilter: BiquadFilterNode | null = null;
+  private rainDayPatterGain: GainNode | null = null;
+  private rainNightGain: GainNode | null = null;
+  private rainNightLowFilter: BiquadFilterNode | null = null;
+  private rainNightPatterGain: GainNode | null = null;
+  // Preserved existing beds
   private waterGain: GainNode | null = null;
-  private rainGain: GainNode | null = null;
-  private rainLowFilter: BiquadFilterNode | null = null;
-  private rainHighGain: GainNode | null = null;
   private snowWindGain: GainNode | null = null;
   private snowWindFilter: BiquadFilterNode | null = null;
   private underwaterGain: GainNode | null = null;
   private gladePadGain: GainNode | null = null;
+  // One-shot & SFX buffers
   private noiseBuffer: AudioBuffer | null = null;
   private torchPlaceBuf: AudioBuffer | null = null;
   private torchBreakBuf: AudioBuffer | null = null;
@@ -48,6 +77,7 @@ export class AmbienceAudio {
   private isUnderwater = false;
   private birdTimer = 2.0;
   private cricketTimer = 0.6;
+  private owlTimer = 11.0;
 
   constructor(enabled: boolean, volume: number) {
     this.enabled = enabled;
@@ -79,81 +109,116 @@ export class AmbienceAudio {
       envFilter.connect(this.masterGain);
       this.envFilter = envFilter;
 
-      // Shared 2-second white noise buffer
+      // Shared 2-second white noise buffer for one-shot SFX (thunder/splash/swim)
       const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
       const data = buf.getChannelData(0);
       for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
       this.noiseBuffer = buf;
 
-      // Looping filtered wind
-      const windSrc = ctx.createBufferSource();
-      windSrc.buffer = buf;
-      windSrc.loop = true;
-      const windFilter = ctx.createBiquadFilter();
-      windFilter.type = 'bandpass';
-      windFilter.frequency.value = 340;
-      windFilter.Q.value = 0.85;
-      const windGain = ctx.createGain();
-      windGain.gain.value = 0.05;
-      windSrc.connect(windFilter).connect(windGain).connect(envFilter);
-      windSrc.start();
-      this.windFilter = windFilter;
-      this.windGain = windGain;
+      // Long decorrelated stereo seamlessly-looping noise beds (equal-power wrap crossfade)
+      const bakeSeamlessStereo = (durSec: number, kind: SeamlessNoiseKind, fadeSec: number, seed: number): AudioBuffer => {
+        const len = Math.max(1024, Math.round(ctx.sampleRate * durSec));
+        const sb = ctx.createBuffer(2, len, ctx.sampleRate);
+        fillSeamlessCrossfadeNoise(sb.getChannelData(0), sb.getChannelData(1), ctx.sampleRate, fadeSec, kind, seed);
+        return sb;
+      };
+      const pinkLongBuf = bakeSeamlessStereo(14, 'pink', 1.8, 0x2468ace1);
+      const brownLongBuf = bakeSeamlessStereo(16, 'brown', 2.0, 0x51a7f319);
+      const whiteLongBuf = bakeSeamlessStereo(12, 'white', 1.4, 0x7f4a7c15);
 
-      // Looping river/stream noise
-      const waterSrc = ctx.createBufferSource();
-      waterSrc.buffer = buf;
-      waterSrc.loop = true;
-      const waterFilter = ctx.createBiquadFilter();
-      waterFilter.type = 'lowpass';
-      waterFilter.frequency.value = 950;
-      const waterGain = ctx.createGain();
-      waterGain.gain.value = 0;
-      waterSrc.connect(waterFilter).connect(waterGain).connect(envFilter);
-      waterSrc.start();
-      this.waterGain = waterGain;
+      const startBed = (
+        buffer: AudioBuffer,
+        offsetSec: number,
+        filterType: BiquadFilterType,
+        freq: number,
+        q: number,
+        initialGain = 0,
+      ): { filter: BiquadFilterNode; gain: GainNode } => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = filterType;
+        filter.frequency.value = freq;
+        filter.Q.value = q;
+        const gain = ctx.createGain();
+        gain.gain.value = initialGain;
+        src.connect(filter).connect(gain).connect(envFilter);
+        src.start(0, offsetSec % buffer.duration);
+        return { filter, gain };
+      };
 
-      // Looping rainfall body (warm low/mid wash) + patter shimmer (routed through underwater lowpass)
-      const rainSrc = ctx.createBufferSource();
-      rainSrc.buffer = buf;
-      rainSrc.loop = true;
-      const rainLowFilter = ctx.createBiquadFilter();
-      rainLowFilter.type = 'lowpass';
-      rainLowFilter.frequency.value = 1800;
-      const rainGain = ctx.createGain();
-      rainGain.gain.value = 0;
-      rainSrc.connect(rainLowFilter).connect(rainGain).connect(envFilter);
-      rainSrc.start();
-      this.rainLowFilter = rainLowFilter;
-      this.rainGain = rainGain;
+      // Incommensurable slow LFOs so long loops evolve naturally and never sound static
+      const attachLfo = (param: AudioParam, freqHz: number, depth: number): void => {
+        const lfo = ctx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.value = freqHz;
+        const lg = ctx.createGain();
+        lg.gain.value = depth;
+        lfo.connect(lg).connect(param);
+        lfo.start();
+      };
 
-      const rainHighSrc = ctx.createBufferSource();
-      rainHighSrc.buffer = buf;
-      rainHighSrc.loop = true;
-      const rainHighFilter = ctx.createBiquadFilter();
-      rainHighFilter.type = 'bandpass';
-      rainHighFilter.frequency.value = 4200;
-      rainHighFilter.Q.value = 0.7;
-      const rainHighGain = ctx.createGain();
-      rainHighGain.gain.value = 0;
-      rainHighSrc.connect(rainHighFilter).connect(rainHighGain).connect(envFilter);
-      rainHighSrc.start(0, 0.7);
-      this.rainHighGain = rainHighGain;
+      // Daytime open valley / meadow air + breeze
+      const openAir = startBed(pinkLongBuf, 0.2, 'lowpass', 480, 0.65, 0.04);
+      this.openDayAirGain = openAir.gain;
+      const openWind = startBed(pinkLongBuf, 4.9, 'bandpass', 320, 0.72, 0.05);
+      attachLfo(openWind.filter.frequency, 0.089, 55);
+      this.openDayWindFilter = openWind.filter;
+      this.openDayWindGain = openWind.gain;
+
+      // Nighttime hushed stillness + slow deep wind
+      const nightAir = startBed(brownLongBuf, 1.3, 'lowpass', 280, 0.6, 0);
+      this.nightQuietAirGain = nightAir.gain;
+      const nightWind = startBed(pinkLongBuf, 9.4, 'bandpass', 195, 0.92, 0);
+      attachLfo(nightWind.filter.frequency, 0.057, 48);
+      this.nightSlowWindFilter = nightWind.filter;
+      this.nightSlowWindGain = nightWind.gain;
+
+      // Separate forest ambience: warm canopy breeze + delicate leaf/pine rustle
+      const canopy = startBed(pinkLongBuf, 2.7, 'bandpass', 340, 0.65, 0);
+      attachLfo(canopy.filter.frequency, 0.073, 62);
+      this.forestCanopyFilter = canopy.filter;
+      this.forestCanopyGain = canopy.gain;
+
+      const rustle = startBed(whiteLongBuf, 3.8, 'bandpass', 1850, 0.85, 0);
+      attachLfo(rustle.filter.frequency, 0.131, 420);
+      this.forestLeafRustleFilter = rustle.filter;
+      this.forestLeafRustleGain = rustle.gain;
+
+      // High mountain peak ambience: powerful rushing wind + eerie resonant ridge howl
+      const mtnWind = startBed(brownLongBuf, 7.6, 'lowpass', 420, 0.7, 0);
+      attachLfo(mtnWind.filter.frequency, 0.083, 120);
+      this.mountainWindFilter = mtnWind.filter;
+      this.mountainWindGain = mtnWind.gain;
+
+      const mtnHowl = startBed(pinkLongBuf, 11.2, 'bandpass', 620, 3.1, 0);
+      attachLfo(mtnHowl.filter.frequency, 0.061, 145);
+      this.mountainHowlFilter = mtnHowl.filter;
+      this.mountainHowlGain = mtnHowl.gain;
+
+      // Looping river/stream noise (preserved unchanged)
+      const water = startBed(buf, 0, 'lowpass', 950, 0.7, 0);
+      this.waterGain = water.gain;
+
+      // Rain — Daytime version (fuller warm-bright wash + crisp droplet patter)
+      const rainDayBody = startBed(pinkLongBuf, 6.1, 'lowpass', 1950, 0.65, 0);
+      this.rainDayLowFilter = rainDayBody.filter;
+      this.rainDayGain = rainDayBody.gain;
+      const rainDayPat = startBed(whiteLongBuf, 0.9, 'bandpass', 4450, 0.65, 0);
+      this.rainDayPatterGain = rainDayPat.gain;
+
+      // Rain — Nighttime version (quieter, softer, cooler low-mid nocturnal rain)
+      const rainNightBody = startBed(pinkLongBuf, 12.3, 'lowpass', 1120, 0.65, 0);
+      this.rainNightLowFilter = rainNightBody.filter;
+      this.rainNightGain = rainNightBody.gain;
+      const rainNightPat = startBed(whiteLongBuf, 6.4, 'bandpass', 2950, 0.78, 0);
+      this.rainNightPatterGain = rainNightPat.gain;
 
       // Soft muffled whistling air layer for snowfall / mountain blizzard
-      const snowSrc = ctx.createBufferSource();
-      snowSrc.buffer = buf;
-      snowSrc.loop = true;
-      const snowWindFilter = ctx.createBiquadFilter();
-      snowWindFilter.type = 'bandpass';
-      snowWindFilter.frequency.value = 580;
-      snowWindFilter.Q.value = 2.1;
-      const snowWindGain = ctx.createGain();
-      snowWindGain.gain.value = 0;
-      snowSrc.connect(snowWindFilter).connect(snowWindGain).connect(envFilter);
-      snowSrc.start(0, 1.15);
-      this.snowWindFilter = snowWindFilter;
-      this.snowWindGain = snowWindGain;
+      const snowWind = startBed(pinkLongBuf, 8.2, 'bandpass', 580, 2.1, 0);
+      this.snowWindFilter = snowWind.filter;
+      this.snowWindGain = snowWind.gain;
 
       // Looping low submerged rumble (only audible underwater)
       const uwSrc = ctx.createBufferSource();
@@ -236,62 +301,106 @@ export class AmbienceAudio {
     rainIntensity = 0,
     snowIntensity = 0,
     stormIntensity = 0,
+    forestDensity = 0,
+    mountainTopFactor = 0,
   ): void {
     if (!this.unlocked || !this.ctx || !this.enabled || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    const calm = Math.max(0, Math.min(1, gladeAura));
-    const rain = Math.max(0, Math.min(1, rainIntensity));
-    const snow = Math.max(0, Math.min(1, snowIntensity));
-    const storm = Math.max(0, Math.min(1, stormIntensity));
+    const mix = computeAmbienceMix({
+      windSpeed,
+      nightFactor,
+      waterDistM,
+      gladeAura,
+      rainIntensity,
+      snowIntensity,
+      stormIntensity,
+      forestDensity,
+      mountainTopFactor,
+    });
 
-    if (this.windGain && this.windFilter) {
-      const calmWind = windSpeed * (1 - calm * 0.55);
-      const wg = Math.min(0.32, 0.04 + calmWind * 0.068 + storm * 0.045);
-      this.windGain.gain.setTargetAtTime(wg, now, 0.28);
-      this.windFilter.frequency.setTargetAtTime(220 + calmWind * 215 + storm * 120, now, 0.3);
+    if (this.openDayAirGain) {
+      this.openDayAirGain.gain.setTargetAtTime(mix.openDayAirGain, now, 0.65);
+    }
+    if (this.openDayWindGain && this.openDayWindFilter) {
+      this.openDayWindGain.gain.setTargetAtTime(mix.openDayWindGain, now, 0.5);
+      this.openDayWindFilter.frequency.setTargetAtTime(mix.openDayWindFreq, now, 0.55);
     }
 
-    if (this.rainGain && this.rainLowFilter && this.rainHighGain) {
-      const rg = rain * (0.19 + storm * 0.07);
-      this.rainGain.gain.setTargetAtTime(rg, now, 0.32);
-      this.rainLowFilter.frequency.setTargetAtTime(1150 + rain * 1550, now, 0.35);
-      this.rainHighGain.gain.setTargetAtTime(rain * rain * 0.085, now, 0.32);
+    if (this.nightQuietAirGain) {
+      this.nightQuietAirGain.gain.setTargetAtTime(mix.nightQuietAirGain, now, 0.85);
+    }
+    if (this.nightSlowWindGain && this.nightSlowWindFilter) {
+      this.nightSlowWindGain.gain.setTargetAtTime(mix.nightSlowWindGain, now, 0.75);
+      this.nightSlowWindFilter.frequency.setTargetAtTime(mix.nightSlowWindFreq, now, 0.8);
+    }
+
+    if (this.forestCanopyGain && this.forestCanopyFilter) {
+      this.forestCanopyGain.gain.setTargetAtTime(mix.forestCanopyGain, now, 0.7);
+      this.forestCanopyFilter.frequency.setTargetAtTime(mix.forestCanopyFreq, now, 0.75);
+    }
+    if (this.forestLeafRustleGain && this.forestLeafRustleFilter) {
+      this.forestLeafRustleGain.gain.setTargetAtTime(mix.forestLeafRustleGain, now, 0.55);
+      this.forestLeafRustleFilter.frequency.setTargetAtTime(1650 + Math.min(2.5, windSpeed) * 240, now, 0.6);
+    }
+
+    if (this.mountainWindGain && this.mountainWindFilter) {
+      this.mountainWindGain.gain.setTargetAtTime(mix.mountainWindGain, now, 0.65);
+      this.mountainWindFilter.frequency.setTargetAtTime(mix.mountainWindFreq, now, 0.65);
+    }
+    if (this.mountainHowlGain && this.mountainHowlFilter) {
+      this.mountainHowlGain.gain.setTargetAtTime(mix.mountainHowlGain, now, 0.75);
+      this.mountainHowlFilter.frequency.setTargetAtTime(mix.mountainHowlFreq, now, 0.7);
+    }
+
+    if (this.rainDayGain && this.rainDayLowFilter && this.rainDayPatterGain) {
+      this.rainDayGain.gain.setTargetAtTime(mix.rainDayGain, now, 0.55);
+      this.rainDayLowFilter.frequency.setTargetAtTime(mix.rainDayLowFreq, now, 0.6);
+      this.rainDayPatterGain.gain.setTargetAtTime(mix.rainDayPatterGain, now, 0.55);
+    }
+
+    if (this.rainNightGain && this.rainNightLowFilter && this.rainNightPatterGain) {
+      this.rainNightGain.gain.setTargetAtTime(mix.rainNightGain, now, 0.6);
+      this.rainNightLowFilter.frequency.setTargetAtTime(mix.rainNightLowFreq, now, 0.65);
+      this.rainNightPatterGain.gain.setTargetAtTime(mix.rainNightPatterGain, now, 0.6);
     }
 
     if (this.snowWindGain && this.snowWindFilter) {
-      const sg = snow * Math.min(1, 0.35 + windSpeed * 0.32) * 0.14;
-      this.snowWindGain.gain.setTargetAtTime(sg, now, 0.45);
-      this.snowWindFilter.frequency.setTargetAtTime(420 + windSpeed * 185, now, 0.5);
+      this.snowWindGain.gain.setTargetAtTime(mix.snowWindGain, now, 0.45);
+      this.snowWindFilter.frequency.setTargetAtTime(mix.snowWindFreq, now, 0.5);
     }
 
     if (this.gladePadGain) {
-      const gladeWeather = 1 - Math.min(1, rain * 1.4 + snow * 0.8 + storm * 0.8);
-      this.gladePadGain.gain.setTargetAtTime(calm * (1 - nightFactor) * gladeWeather * 0.042, now, 0.6);
+      this.gladePadGain.gain.setTargetAtTime(mix.gladePadGain, now, 0.6);
     }
 
     if (this.waterGain) {
-      const near = waterDistM < 110 ? Math.max(0, 1 - waterDistM / 110) : 0;
-      this.waterGain.gain.setTargetAtTime(near * near * 0.22, now, 0.2);
+      this.waterGain.gain.setTargetAtTime(mix.waterGain, now, 0.2);
     }
 
-    // Silence wildlife during heavy rain, snowstorms, or strong thunder
-    const quietWeather = rain > 0.32 || snow > 0.42 || storm > 0.5;
-
-    // Occasional birdsong during daylight (slightly warmer & livelier inside Sunny Glade at Golden Hour)
-    if (nightFactor < 0.35 && !quietWeather) {
-      this.birdTimer -= dt * (1 + calm * 0.65);
+    // Daytime birdsong (richer in woods/glades, sparse on high mountain tops)
+    if (mix.birdActivity > 0.02) {
+      this.birdTimer -= dt * mix.birdActivity;
       if (this.birdTimer <= 0) {
-        this.birdTimer = (calm > 0.3 ? 1.8 : 2.6) + Math.random() * (calm > 0.3 ? 3.2 : 5.2);
-        this.playBirdChirp();
+        this.birdTimer = (mix.inForest ? 2.1 : 3.2) + Math.random() * (mix.inForest ? 3.8 : 6.0);
+        this.playBirdChirp(mix.inForest);
       }
     }
 
-    // Soft rhythmic crickets at night
-    if (nightFactor > 0.52 && !quietWeather) {
-      this.cricketTimer -= dt;
+    // Soft rhythmic crickets at night (quieted on cold peaks & in storms)
+    if (mix.cricketActivity > 0.04) {
+      this.cricketTimer -= dt * mix.cricketActivity;
       if (this.cricketTimer <= 0) {
-        this.cricketTimer = 0.55 + Math.random() * 0.9;
+        this.cricketTimer = 0.75 + Math.random() * 1.4;
         this.playCricketPulse();
+      }
+    }
+
+    // Distant woodland owl hoots on quiet nights
+    if (mix.owlActivity > 0.05) {
+      this.owlTimer -= dt * mix.owlActivity;
+      if (this.owlTimer <= 0) {
+        this.owlTimer = (mix.inForest ? 12 : 19) + Math.random() * (mix.inForest ? 18 : 26);
+        this.playOwlHoot();
       }
     }
   }
@@ -718,6 +827,22 @@ export class AmbienceAudio {
     this.playCachedBuffer(this.torchRelightBuf);
   }
 
+  playCampfirePlace(): void {
+    this.playCachedBuffer(this.stoneBreakBuf, 0.72 + Math.random() * 0.08);
+  }
+
+  playCampfireLight(): void {
+    this.playCachedBuffer(this.torchRelightBuf, 0.78 + Math.random() * 0.08);
+  }
+
+  playCampfireExtinguish(): void {
+    this.playCachedBuffer(this.torchExtinguishBuf, 0.74 + Math.random() * 0.08);
+  }
+
+  playCampfireFuel(): void {
+    this.playCachedBuffer(this.woodPickupBuf, 0.78 + Math.random() * 0.10);
+  }
+
   playWoodChop(): void {
     this.playCachedBuffer(this.woodChopBuf, 0.92 + Math.random() * 0.16);
   }
@@ -738,37 +863,158 @@ export class AmbienceAudio {
     this.playCachedBuffer(this.stoneBreakBuf, 0.90 + Math.random() * 0.20);
   }
 
-  private playBirdChirp(): void {
+  private connectWildlifeDest(node: AudioNode, panAmount = 0.72): AudioNode {
+    const ctx = this.ctx!;
+    const dest = this.envFilter ?? this.masterGain!;
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = (Math.random() * 2 - 1) * panAmount;
+      node.connect(panner).connect(dest);
+      return panner;
+    }
+    node.connect(dest);
+    return dest;
+  }
+
+  private playBirdChirp(inForest = false): void {
     if (!this.ctx || !this.masterGain) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    const base = 2200 + Math.random() * 1400;
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 1.32, now + 0.06);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.92, now + 0.12);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.032, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain).connect(this.envFilter ?? this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.15);
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const warm = ctx.createBiquadFilter();
+    warm.type = 'lowpass';
+    warm.frequency.value = inForest ? 3200 : 4800;
+    this.connectWildlifeDest(warm, 0.8);
+
+    const archetype = Math.floor(Math.random() * 3);
+    const base = (inForest ? 1850 : 2150) + Math.random() * 1350;
+    const vol = (inForest ? 0.022 : 0.028) * (0.65 + Math.random() * 0.5);
+
+    const note = (startOffset: number, dur: number, f0: number, f1: number, peak: number): void => {
+      const osc = ctx.createOscillator();
+      const over = ctx.createOscillator();
+      const g = ctx.createGain();
+      const og = ctx.createGain();
+      osc.type = 'sine';
+      over.type = 'triangle';
+      const t0 = now + startOffset;
+      osc.frequency.setValueAtTime(f0, t0);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(400, f1), t0 + dur * 0.75);
+      over.frequency.setValueAtTime(f0 * 2.0, t0);
+      over.frequency.exponentialRampToValueAtTime(Math.max(800, f1 * 2.0), t0 + dur * 0.75);
+      og.gain.value = 0.14;
+      g.gain.setValueAtTime(0.0005, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.028, dur * 0.28));
+      g.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
+      osc.connect(g);
+      over.connect(og).connect(g);
+      g.connect(warm);
+      osc.start(t0);
+      over.start(t0);
+      osc.stop(t0 + dur + 0.02);
+      over.stop(t0 + dur + 0.02);
+    };
+
+    if (archetype === 0) {
+      // Soft two-note woodland call
+      note(0, 0.13, base * 0.94, base * 1.18, vol);
+      note(0.18, 0.19, base * 1.12, base * 0.86, vol * 0.85);
+    } else if (archetype === 1) {
+      // Quick three-note songbird phrase
+      note(0, 0.085, base, base * 1.24, vol * 0.9);
+      note(0.11, 0.08, base * 1.18, base * 1.36, vol * 0.78);
+      note(0.22, 0.12, base * 1.26, base * 0.95, vol * 0.82);
+    } else {
+      // Gentle falling thrush whistle
+      note(0, 0.22, base * 1.22, base * 0.84, vol * 0.92);
+      note(0.32, 0.18, base * 0.98, base * 0.78, vol * 0.62);
+    }
+  }
+
+  private playOwlHoot(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 920;
+    lp.Q.value = 0.8;
+    this.connectWildlifeDest(lp, 0.85);
+
+    const fBase = 305 + Math.random() * 95;
+    const distScale = 0.6 + Math.random() * 0.45;
+    const hoot = (offset: number, dur: number, fStart: number, fEnd: number, peak: number): void => {
+      const t0 = now + offset;
+      const osc = ctx.createOscillator();
+      const sub = ctx.createOscillator();
+      const g = ctx.createGain();
+      const sg = ctx.createGain();
+      osc.type = 'sine';
+      sub.type = 'triangle';
+      osc.frequency.setValueAtTime(fStart, t0);
+      osc.frequency.exponentialRampToValueAtTime(fEnd, t0 + dur);
+      sub.frequency.setValueAtTime(fStart * 0.5, t0);
+      sub.frequency.exponentialRampToValueAtTime(fEnd * 0.5, t0 + dur);
+      sg.gain.value = 0.18;
+      g.gain.setValueAtTime(0.0005, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.11, dur * 0.28));
+      g.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
+      osc.connect(g);
+      sub.connect(sg).connect(g);
+      g.connect(lp);
+      osc.start(t0);
+      sub.start(t0);
+      osc.stop(t0 + dur + 0.04);
+      sub.stop(t0 + dur + 0.04);
+
+      // Subtle breathy air puff for realism
+      if (this.noiseBuffer) {
+        const bSrc = ctx.createBufferSource();
+        bSrc.buffer = this.noiseBuffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = fStart * 1.65;
+        bp.Q.value = 2.6;
+        const bg = ctx.createGain();
+        bg.gain.setValueAtTime(0.0005, t0);
+        bg.gain.linearRampToValueAtTime(peak * 0.28, t0 + 0.08);
+        bg.gain.exponentialRampToValueAtTime(0.0005, t0 + dur * 0.88);
+        bSrc.connect(bp).connect(bg).connect(lp);
+        bSrc.start(t0, Math.random() * 1.1, dur);
+      }
+    };
+
+    // Classic distant nocturnal pattern: "hoo...   hoo-hoooo"
+    hoot(0, 0.44, fBase * 1.03, fBase * 0.92, 0.055 * distScale);
+    hoot(0.82, 0.22, fBase * 0.98, fBase * 0.94, 0.038 * distScale);
+    hoot(1.08, 0.62, fBase * 1.01, fBase * 0.86, 0.058 * distScale);
   }
 
   private playCricketPulse(): void {
     if (!this.ctx || !this.masterGain) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.value = 3900 + Math.random() * 450;
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.014, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    osc.connect(gain).connect(this.envFilter ?? this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.06);
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 4700;
+    this.connectWildlifeDest(lp, 0.82);
+
+    const baseFreq = 3750 + Math.random() * 580;
+    const pulses = 3 + Math.floor(Math.random() * 2);
+    const vol = 0.009 + Math.random() * 0.006;
+
+    for (let i = 0; i < pulses; i++) {
+      const t0 = now + i * 0.058;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = baseFreq + (i % 2 === 0 ? 0 : 25);
+      gain.gain.setValueAtTime(0.0005, t0);
+      gain.gain.linearRampToValueAtTime(vol, t0 + 0.009);
+      gain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.044);
+      osc.connect(gain).connect(lp);
+      osc.start(t0);
+      osc.stop(t0 + 0.05);
+    }
   }
 
   dispose(): void {

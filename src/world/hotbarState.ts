@@ -28,7 +28,7 @@ export function isStoneToolItemId(raw: unknown): raw is StoneToolItemId {
   return raw === 'stone_sword' || raw === 'stone_axe' || raw === 'stone_pickaxe';
 }
 
-export type HotbarItemId = 'torch' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId;
+export type HotbarItemId = 'torch' | 'campfire' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId;
 
 export interface HotbarSlot {
   /** 0-based index (0..8), displayed as keys 1..9. */
@@ -59,6 +59,7 @@ export const DEFAULT_INITIAL_TORCHES = 16;
 
 const ITEM_LABELS: Readonly<Record<HotbarItemId, string>> = {
   torch: 'Torch',
+  campfire: 'Campfire Kit',
   ...WOOD_ITEM_LABELS,
   ...PLANK_ITEM_LABELS,
   ...FLOOR_ITEM_LABELS,
@@ -71,6 +72,7 @@ const ITEM_LABELS: Readonly<Record<HotbarItemId, string>> = {
 
 export function normalizeItemId(raw: unknown): HotbarItemId | null {
   if (raw === 'torch') return 'torch';
+  if (raw === 'campfire') return 'campfire';
   if (raw === 'stone') return 'stone';
   if (raw === 'stick') return 'stick';
   // Legacy save migrations into the 3 kept wood families (Oak, Spruce/Pine, Birch)
@@ -690,14 +692,19 @@ export class HotbarState {
     return this.activeItem === 'torch' && (this.activeSlot.count ?? 0) > 0;
   }
 
+  /** True when a Campfire Kit slot is selected AND count > 0. */
+  isCampfireHeld(): boolean {
+    return this.activeItem === 'campfire' && (this.activeSlot.count ?? 0) > 0;
+  }
+
   /** Returns the active wood item ID if selected and count > 0, else null. */
   getHeldWoodItem(): WoodItemId | null {
     const slot = this.activeSlot;
     return isWoodItemId(slot.item) && (slot.count ?? 0) > 0 ? slot.item : null;
   }
 
-  /** Returns the active non-torch hand item (wood, plank, floor, stick, stone, or stone tool) if selected and count > 0. */
-  getHeldHandItem(): WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId | null {
+  /** Returns the active non-torch hand item (campfire, wood, plank, floor, stick, stone, or stone tool) if selected and count > 0. */
+  getHeldHandItem(): 'campfire' | WoodItemId | PlankItemId | FloorItemId | 'stick' | 'stone' | StoneToolItemId | null {
     const slot = this.activeSlot;
     if ((slot.count ?? 0) <= 0 || slot.item === null || slot.item === 'torch') return null;
     return slot.item;

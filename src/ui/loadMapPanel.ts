@@ -14,11 +14,26 @@ import {
   saveMapToDb,
   triggerMapDownload,
 } from '../storage/mapStore';
-import { MAP_DATA_VERSION, type GeneratedMapData, type SavedMapMeta } from '../terrain/mapTypes';
+import {
+  DEFAULT_MAP_SLIDERS,
+  MAP_DATA_VERSION,
+  type GeneratedMapData,
+  type MapGenerationParams,
+  type SavedMapMeta,
+  type UserWaterEdit,
+} from '../terrain/mapTypes';
 import type { MapWorkerRequest, MapWorkerResponse } from '../terrain/mapWorker';
-import { createAqButton, createAqTitleBar } from './aquaKit';
+import { createAqBadge, createAqButton, createAqTitleBar } from './aquaKit';
 import { createAqDropdown, type AqDropdownHandle } from './dropdown';
 import { createAqIcon } from './icons';
+
+export const QUICK_LOAD_PRESET_MAP = {
+  id: 'preset_46_653510_25_029311_7km',
+  name: 'Quick Load (46.6535, 25.0293)',
+  lat: 46.65351,
+  lon: 25.029311,
+  mapSizeKm: 7,
+} as const;
 
 export interface LoadMapPanelCallbacks {
   onLoadMap: (data: GeneratedMapData, meta: SavedMapMeta) => void;
@@ -128,22 +143,13 @@ export class LoadMapPanel {
     parent.appendChild(this.el);
   }
 
-  private async regenerateOutdatedMap(
-    oldData: GeneratedMapData,
+  private async generateMapFromParams(
+    p: MapGenerationParams,
     onStatus: (msg: string) => void,
+    waterEdits: UserWaterEdit[] = [],
+    riverOverrides: GeneratedMapData['riverOverrides'] = {},
+    lakeOverrides: GeneratedMapData['lakeOverrides'] = {},
   ): Promise<GeneratedMapData> {
-    const p = {
-      ...oldData.params,
-      autoRivers: (oldData.version ?? 0) >= 9 ? Boolean(oldData.params.autoRivers) : false,
-      autoLakes:
-        (oldData.version ?? 0) >= 9
-          ? Boolean(oldData.params.autoLakes ?? oldData.params.autoRivers)
-          : false,
-      lakeDensity: oldData.params.lakeDensity ?? oldData.params.riverDensity ?? 1.0,
-      lakeMinSize: oldData.params.lakeMinSize ?? 1.0,
-      lakeDepth: oldData.params.lakeDepth ?? 1.0,
-      wetlandPools: oldData.params.wetlandPools ?? true,
-    };
     const downloaded = await downloadSquareArea(
       p.lat,
       p.lon,
@@ -152,7 +158,7 @@ export class LoadMapPanel {
       (_frac, stage) => onStatus(stage),
     );
     if (downloaded.usedFallbackDem && downloaded.demTiles.length === 0) {
-      throw new Error('Could not download elevation data to regenerate this saved map.');
+      throw new Error('Could not download elevation data for this map.');
     }
 
     const worker = new Worker(new URL('../terrain/mapWorker.ts', import.meta.url), { type: 'module' });
@@ -208,9 +214,9 @@ export class LoadMapPanel {
           id: reqId++,
           type: 'materializeFull',
           sliders: p,
-          waterEdits: oldData.waterEdits ?? [],
-          riverOverrides: oldData.riverOverrides ?? {},
-          lakeOverrides: oldData.lakeOverrides ?? {},
+          waterEdits,
+          riverOverrides,
+          lakeOverrides,
         },
         [],
         'full',
@@ -220,6 +226,31 @@ export class LoadMapPanel {
     } finally {
       worker.terminate();
     }
+  }
+
+  private async regenerateOutdatedMap(
+    oldData: GeneratedMapData,
+    onStatus: (msg: string) => void,
+  ): Promise<GeneratedMapData> {
+    const p: MapGenerationParams = {
+      ...oldData.params,
+      autoRivers: (oldData.version ?? 0) >= 9 ? Boolean(oldData.params.autoRivers) : false,
+      autoLakes:
+        (oldData.version ?? 0) >= 9
+          ? Boolean(oldData.params.autoLakes ?? oldData.params.autoRivers)
+          : false,
+      lakeDensity: oldData.params.lakeDensity ?? oldData.params.riverDensity ?? 1.0,
+      lakeMinSize: oldData.params.lakeMinSize ?? 1.0,
+      lakeDepth: oldData.params.lakeDepth ?? 1.0,
+      wetlandPools: oldData.params.wetlandPools ?? true,
+    };
+    return this.generateMapFromParams(
+      p,
+      onStatus,
+      oldData.waterEdits ?? [],
+      oldData.riverOverrides ?? {},
+      oldData.lakeOverrides ?? {},
+    );
   }
 
   private async handleImport(file: File): Promise<void> {
@@ -252,17 +283,15 @@ export class LoadMapPanel {
     loading.textContent = 'Loading saved maps...';
     this.listEl.appendChild(loading);
 
-    const maps = await listSavedMaps();
+    const allMaps = await listSavedMaps();
     this.clearRowMenus();
     this.listEl.innerHTML = '';
 
-    if (maps.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'aq-empty-dashed py-10 px-4 text-center text-[11px]';
-      empty.textContent = 'No saved maps yet. Generate one from New Map or import a .psxmap file.';
-      this.listEl.appendChild(empty);
-      return;
-    }
+    const cachedPreset = allMaps.find((m) => m.id === QUICK_LOAD_PRESET_MAP.id) ?? null;
+    const maps = allMaps.filter((m) => m.id !== QUICK_LOAD_PRESET_MAP.id);
+
+    // Pinned quick-load preset card (46.653510, 25.029311 · 7×7 km) — always ready to load
+    this.listEl.appendChild(this.createPresetRow(cachedPreset));
 
     for (const meta of maps) {
       const row = document.createElement('div');
@@ -407,6 +436,167 @@ export class LoadMapPanel {
       row.append(info, actions);
       this.listEl.appendChild(row);
     }
+  }
+
+  private createPresetRow(cachedMeta: SavedMapMeta | null): HTMLElement {
+    const presetOutdated = cachedMeta ? (cachedMeta.version ?? 3) < MAP_DATA_VERSION : false;
+    const row = document.createElement('div');
+    row.className = 'aq-card flex items-center justify-between gap-3 px-3.5 py-2.5';
+
+    const info = document.createElement('div');
+    info.className = 'flex min-w-0 flex-1 flex-col gap-0.5';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'flex min-w-0 items-center gap-1.5';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'aq-ink-strong truncate text-[12px] font-bold leading-tight';
+    nameEl.textContent = QUICK_LOAD_PRESET_MAP.name;
+    const badge = createAqBadge(
+      cachedMeta ? (presetOutdated ? 'Update' : 'Saved') : 'Preset',
+      cachedMeta && !presetOutdated ? 'ok' : 'info',
+    );
+    titleRow.append(nameEl, badge);
+
+    const subEl = document.createElement('div');
+    subEl.className = 'aq-readout aq-ink-muted truncate text-[10px]';
+    const coordStr = `${QUICK_LOAD_PRESET_MAP.lat.toFixed(6)}, ${QUICK_LOAD_PRESET_MAP.lon.toFixed(6)}`;
+    if (cachedMeta) {
+      const dateStr = new Date(cachedMeta.createdAt).toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      subEl.textContent = `${QUICK_LOAD_PRESET_MAP.mapSizeKm}×${QUICK_LOAD_PRESET_MAP.mapSizeKm} km · ${dateStr} · ${coordStr}`;
+    } else {
+      subEl.textContent = `${QUICK_LOAD_PRESET_MAP.mapSizeKm}×${QUICK_LOAD_PRESET_MAP.mapSizeKm} km · ${coordStr} · Builds & caches on first load`;
+    }
+    info.append(titleRow, subEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex shrink-0 items-center gap-1.5';
+
+    const loadBtn = createAqButton(presetOutdated ? 'Rebuild & Load' : 'Load', {
+      variant: 'aqua',
+      size: 'sm',
+      icon: 'play',
+      onClick: () => {
+        if (this.busy) return;
+        void (async () => {
+          this.busy = true;
+          try {
+            this.statusEl.className = 'aq-ink-muted text-[11px] font-medium';
+            const existing = await loadMapFromDb(QUICK_LOAD_PRESET_MAP.id);
+            if (existing && !existing.needsRegenerate) {
+              this.statusEl.textContent = `Opening "${QUICK_LOAD_PRESET_MAP.name}"...`;
+              this.cb.onLoadMap(existing.data, existing.meta);
+              return;
+            }
+            const params: MapGenerationParams = {
+              ...DEFAULT_MAP_SLIDERS,
+              lat: QUICK_LOAD_PRESET_MAP.lat,
+              lon: QUICK_LOAD_PRESET_MAP.lon,
+              mapSizeKm: QUICK_LOAD_PRESET_MAP.mapSizeKm,
+            };
+            this.statusEl.textContent = `Building "${QUICK_LOAD_PRESET_MAP.name}"...`;
+            const built = await this.generateMapFromParams(params, (msg) => {
+              this.statusEl.textContent = `Building "${QUICK_LOAD_PRESET_MAP.name}": ${msg}`;
+            });
+            const savedMeta = await saveMapToDb(
+              QUICK_LOAD_PRESET_MAP.name,
+              built,
+              QUICK_LOAD_PRESET_MAP.id,
+              MAP_DATA_VERSION,
+            );
+            this.statusEl.className = 'aq-ink-ok text-[11px] font-semibold';
+            this.statusEl.textContent = `Loaded "${QUICK_LOAD_PRESET_MAP.name}".`;
+            this.cb.onLoadMap(built, savedMeta);
+          } catch (err) {
+            this.statusEl.className = 'aq-ink-err text-[11px] font-semibold';
+            this.statusEl.textContent =
+              err instanceof Error ? `Failed to load preset map: ${err.message}` : 'Failed to load preset map.';
+          } finally {
+            this.busy = false;
+          }
+        })();
+      },
+    });
+
+    actions.appendChild(loadBtn);
+
+    if (cachedMeta) {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'aq-btn aq-btn-silver aq-btn-sm px-2';
+      moreBtn.setAttribute('aria-label', `More actions for ${QUICK_LOAD_PRESET_MAP.name}`);
+      moreBtn.title = 'Export or reset cached preset';
+      moreBtn.appendChild(createAqIcon('more', 14));
+
+      const menu = createAqDropdown({
+        trigger: moreBtn,
+        placement: 'bottom-end',
+        minWidth: 140,
+        ariaLabel: `Actions for ${QUICK_LOAD_PRESET_MAP.name}`,
+        onOpenChange: (isOpen) => {
+          if (!isOpen && this.confirmDeleteId === QUICK_LOAD_PRESET_MAP.id) {
+            this.confirmDeleteId = null;
+          }
+        },
+        items: () => {
+          const isConfirming = this.confirmDeleteId === QUICK_LOAD_PRESET_MAP.id;
+          return [
+            {
+              id: 'export',
+              label: 'Export',
+              icon: 'export',
+              onSelect: () => {
+                if (this.busy) return;
+                void (async () => {
+                  const loaded = await loadMapFromDb(QUICK_LOAD_PRESET_MAP.id);
+                  if (!loaded) {
+                    this.statusEl.className = 'aq-ink-err text-[11px] font-semibold';
+                    this.statusEl.textContent = 'Map data not found.';
+                    return;
+                  }
+                  triggerMapDownload(loaded.meta, loaded.data);
+                  this.statusEl.className = 'aq-ink-ok text-[11px] font-semibold';
+                  this.statusEl.textContent = `Exported "${QUICK_LOAD_PRESET_MAP.name}.psxmap".`;
+                })();
+              },
+            },
+            {
+              id: 'reset',
+              label: isConfirming ? 'Confirm?' : 'Reset',
+              icon: isConfirming ? 'check' : 'trash',
+              variant: isConfirming ? 'dangerSolid' : 'danger',
+              closeOnSelect: false,
+              onSelect: ({ update, close }) => {
+                if (this.busy) return;
+                if (this.confirmDeleteId !== QUICK_LOAD_PRESET_MAP.id) {
+                  this.confirmDeleteId = QUICK_LOAD_PRESET_MAP.id;
+                  update({ label: 'Confirm?', icon: 'check', variant: 'dangerSolid' });
+                  return;
+                }
+                this.confirmDeleteId = null;
+                close();
+                void (async () => {
+                  await deleteMapFromDb(QUICK_LOAD_PRESET_MAP.id);
+                  this.statusEl.className = 'aq-ink-muted text-[11px] font-medium';
+                  this.statusEl.textContent = 'Reset cached preset map.';
+                  await this.refresh();
+                })();
+              },
+            },
+          ];
+        },
+      });
+      this.rowMenus.push(menu);
+      actions.appendChild(moreBtn);
+    }
+
+    row.append(info, actions);
+    return row;
   }
 
   isOpen(): boolean {

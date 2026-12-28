@@ -14,6 +14,7 @@ import {
   type FootstepGait,
   type FootstepSurface,
 } from './audio/ambience';
+import { computeMountainTopFactor } from './audio/ambienceMixer';
 import { CONFIG } from './config';
 import { createWorldOrigin } from './core/geo';
 import { clamp, lerp, smoothstep } from './core/math';
@@ -99,9 +100,19 @@ import { PauseMenu } from './ui/pauseMenu';
 import { MapGeneratorScreen } from './ui/mapGenerator';
 import { RegionSelectorScreen } from './ui/regionSelector';
 import { initUiTheme } from './ui/theme';
-import { updateTorchSaveStateInDb } from './storage/mapStore';
+import { updateCampfireSaveStateInDb, updateLogStoolSaveStateInDb, updateTorchSaveStateInDb } from './storage/mapStore';
 import { computeNightLighting, lerpHex } from './world/nightLighting';
 import { PlacedTorchManager, type AimEvaluation } from './world/placedTorches';
+import { PlacedCampfireManager, type CampfireAimEvaluation } from './world/placedCampfires';
+import { PlacedLogStoolManager, type LogStoolAimEvaluation } from './world/placedLogStools';
+import type { LogStoolInvalidReason } from './world/logStoolState';
+import {
+  CAMPFIRE_INITIAL_FUEL_S,
+  chooseCampfireFuelItem,
+  computeCampfireBreakDrops,
+  formatCampfireFuel,
+  type CampfireInvalidReason,
+} from './world/campfireState';
 import { SunShadowController, type SunShadowQuality } from './world/sunShadows';
 import { TorchSystem } from './world/torch';
 import type {
@@ -115,11 +126,12 @@ import { ChopProgressBar } from './ui/chopProgressBar';
 import { WoodChoppingSystem } from './world/woodChopping';
 import { createWoodTextureLibrary } from './world/woodTextures';
 import { HeldItemSystem } from './world/heldItem';
-import { speciesToWoodItemId, type WoodItemId } from './world/woodTypes';
+import { isWoodItemId, speciesToWoodItemId, type WoodItemId } from './world/woodTypes';
 import { DEFAULT_INITIAL_TORCHES, isStoneToolItemId } from './world/hotbarState';
 import {
   CHOP_REACH_M,
   ChopProgressTracker,
+  computeTreeStickDropCount,
   getChopCooldownForItem,
   getChopDamageForItem,
   raycastChoppableTarget,
@@ -143,6 +155,8 @@ interface SaveSnapshot {
   torchCount: number;
   hotbarSig: string;
   placedTorchSig: string;
+  placedCampfireSig: string;
+  placedLogStoolSig: string;
 }
 
 const isSoftwareGl = (() => {
@@ -179,6 +193,7 @@ const inventoryPanel = new InventoryPanel(hudRoot, hotbar.state, {
       controls.clearInputs();
       chopBar.hide();
       torchHintEl.classList.add('hidden');
+      campfireHintEl.classList.add('hidden');
     } else if (
       appScreen === 'game' &&
       !paused &&
@@ -213,6 +228,36 @@ torchHintEl.className =
   'hidden aq-hud-chip pointer-events-none fixed left-1/2 top-[53%] z-20 -translate-x-1/2 px-2 py-0.5 text-[11px] font-bold leading-none text-[#e8f9ff]';
 torchHintEl.textContent = 'E';
 hudRoot.appendChild(torchHintEl);
+
+// Compact contextual hint shown when aiming at a campfire or over invalid placement ground
+const campfireHintEl = document.createElement('div');
+campfireHintEl.className =
+  'hidden aq-hud-chip pointer-events-none fixed left-1/2 top-[53%] z-20 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 font-mono text-[10.5px] font-bold leading-none text-[#f4e4c4]';
+hudRoot.appendChild(campfireHintEl);
+
+const CAMPFIRE_INVALID_LABELS: Readonly<Record<CampfireInvalidReason, string>> = {
+  water: 'Cannot place in water',
+  steep: 'Too steep',
+  uneven: 'Ground uneven',
+  tree: 'Blocked by tree',
+  rock: 'Blocked by rock',
+  log: 'Blocked by log',
+  stump: 'Blocked by stump',
+  campfire: 'Too close to campfire',
+  border: 'Too close to border',
+};
+
+const LOG_STOOL_INVALID_LABELS: Readonly<Record<LogStoolInvalidReason, string>> = {
+  water: 'Cannot place in water',
+  steep: 'Too steep',
+  tree: 'Blocked by tree',
+  rock: 'Blocked by rock',
+  log: 'Blocked by log',
+  stump: 'Blocked by stump',
+  campfire: 'Too close to campfire',
+  stool: 'Too close to log seat',
+  border: 'Too close to border',
+};
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(1);
@@ -289,11 +334,27 @@ const placedTorches = new PlacedTorchManager(
   torch,
   resolvePlacedTorchLightCount(userOptions.graphics.placedTorchLights),
 );
+const placedCampfires = new PlacedCampfireManager(scene);
 let prevTorchYaw = 0;
 let prevTorchPitch = 0;
 const _emptyAimEval: AimEvaluation = { aimedTorchId: null, aimedTorchLit: false, placementHit: null };
 let lastAimEval: AimEvaluation = _emptyAimEval;
+const _emptyCampfireAim: CampfireAimEvaluation = {
+  aimedCampfireId: null,
+  aimedCampfireLit: false,
+  aimedCampfireFuel: 0,
+  placement: null,
+};
+let lastCampfireAim: CampfireAimEvaluation = _emptyCampfireAim;
+let lastCampfireHintText = '';
 const woodLib = createWoodTextureLibrary();
+const placedLogStools = new PlacedLogStoolManager(scene, woodLib);
+const _emptyLogStoolAim: LogStoolAimEvaluation = { aimedStoolId: null, placement: null };
+let lastLogStoolAim: LogStoolAimEvaluation = _emptyLogStoolAim;
+let sittingStoolId: string | null = null;
+let sitReturnX = 0;
+let sitReturnZ = 0;
+let sitEnteredAtMs = 0;
 const heldItem = new HeldItemSystem(woodLib);
 const woodChopping = new WoodChoppingSystem(scene, sampler, tex.foliage, woodLib);
 const chopTracker = new ChopProgressTracker();
@@ -430,6 +491,22 @@ function placedTorchSignature(): string {
   return recs.map((r) => `${r.id}:${r.lit ? 1 : 0}:${r.x.toFixed(1)},${r.y.toFixed(1)},${r.z.toFixed(1)}`).join('|');
 }
 
+function placedCampfireSignature(): string {
+  const recs = placedCampfires.getRecords();
+  if (recs.length === 0) return '';
+  return recs
+    .map((r) => `${r.id}:${r.lit ? 1 : 0}:${Math.round(r.fuel)}:${r.x.toFixed(1)},${r.y.toFixed(1)},${r.z.toFixed(1)}`)
+    .join('|');
+}
+
+function placedLogStoolSignature(): string {
+  const recs = placedLogStools.getRecords();
+  if (recs.length === 0) return '';
+  return recs
+    .map((r) => `${r.id}:${r.woodItem}:${r.variant}:${r.x.toFixed(1)},${r.y.toFixed(1)},${r.z.toFixed(1)}`)
+    .join('|');
+}
+
 function hotbarSignature(): string {
   const hb = hotbar.state.getSlotsSnapshot().map((s) => `${s.index}:${s.item}:${s.count}`).join('|');
   const bag = hotbar.state.getBagSnapshot().map((s) => `${s.index}:${s.item}:${s.count}`).join('|');
@@ -452,6 +529,8 @@ function captureSnapshot(): SaveSnapshot {
     torchCount: hotbar.state.getTorchCount(),
     hotbarSig: hotbarSignature(),
     placedTorchSig: placedTorchSignature(),
+    placedCampfireSig: placedCampfireSignature(),
+    placedLogStoolSig: placedLogStoolSignature(),
   };
 }
 
@@ -475,6 +554,8 @@ function isGameDirty(): boolean {
   if (hotbar.state.getTorchCount() !== savedSnapshot.torchCount) return true;
   if (hotbarSignature() !== savedSnapshot.hotbarSig) return true;
   if (placedTorchSignature() !== savedSnapshot.placedTorchSig) return true;
+  if (placedCampfireSignature() !== savedSnapshot.placedCampfireSig) return true;
+  if (placedLogStoolSignature() !== savedSnapshot.placedLogStoolSig) return true;
   const curHour = world.clock.getState().hour;
   let hourDiff = Math.abs(curHour - savedSnapshot.timeHour);
   if (hourDiff > 12) hourDiff = 24 - hourDiff;
@@ -514,6 +595,92 @@ function persistTorchState(): void {
   }
 }
 
+let campfireSaveTimer: number | null = null;
+let campfireSaveDirty = false;
+let campfireBurnFlushAccum = 0;
+
+function flushPendingCampfireSave(): void {
+  if (campfireSaveTimer !== null) {
+    window.clearTimeout(campfireSaveTimer);
+    campfireSaveTimer = null;
+  }
+  if (!campfireSaveDirty || !currentMapMeta?.id || !currentMapData) return;
+  campfireSaveDirty = false;
+  const recs = placedCampfires.getRecords();
+  currentMapData.placedCampfires = recs;
+  void updateCampfireSaveStateInDb(currentMapMeta.id, recs);
+}
+
+function persistCampfireState(): void {
+  const recs = placedCampfires.getRecords();
+  if (currentMapData) {
+    currentMapData.placedCampfires = recs;
+  }
+  if (currentMapMeta?.id) {
+    campfireSaveDirty = true;
+    if (campfireSaveTimer !== null) window.clearTimeout(campfireSaveTimer);
+    campfireSaveTimer = window.setTimeout(() => {
+      campfireSaveTimer = null;
+      flushPendingCampfireSave();
+    }, 600);
+  }
+}
+
+let logStoolSaveTimer: number | null = null;
+let logStoolSaveDirty = false;
+
+function flushPendingLogStoolSave(): void {
+  if (logStoolSaveTimer !== null) {
+    window.clearTimeout(logStoolSaveTimer);
+    logStoolSaveTimer = null;
+  }
+  if (!logStoolSaveDirty || !currentMapMeta?.id || !currentMapData) return;
+  logStoolSaveDirty = false;
+  const recs = placedLogStools.getRecords();
+  currentMapData.placedLogStools = recs;
+  void updateLogStoolSaveStateInDb(currentMapMeta.id, recs);
+}
+
+function persistLogStoolState(): void {
+  const recs = placedLogStools.getRecords();
+  if (currentMapData) {
+    currentMapData.placedLogStools = recs;
+  }
+  if (currentMapMeta?.id) {
+    logStoolSaveDirty = true;
+    if (logStoolSaveTimer !== null) window.clearTimeout(logStoolSaveTimer);
+    logStoolSaveTimer = window.setTimeout(() => {
+      logStoolSaveTimer = null;
+      flushPendingLogStoolSave();
+    }, 600);
+  }
+}
+
+function standUpFromLogStool(): void {
+  if (!sittingStoolId) return;
+  const pose = placedLogStools.getSeatPose(sittingStoolId);
+  sittingStoolId = null;
+  let tx = sitReturnX;
+  let tz = sitReturnZ;
+  if (pose && Math.hypot(tx - pose.x, tz - pose.z) < pose.radiusM + 0.48) {
+    const dx = tx - pose.x;
+    const dz = tz - pose.z;
+    const len = Math.hypot(dx, dz);
+    const nx = len > 0.01 ? dx / len : -Math.sin(controls.yaw);
+    const nz = len > 0.01 ? dz / len : -Math.cos(controls.yaw);
+    tx = pose.x + nx * (pose.radiusM + 0.62);
+    tz = pose.z + nz * (pose.radiusM + 0.62);
+  }
+  const gh = sampler.heightAt(tx, tz) ?? (pose ? pose.y : player.y - CONFIG.PLAYER_EYE_HEIGHT_M);
+  player.x = tx;
+  player.z = tz;
+  player.y = gh + CONFIG.PLAYER_EYE_HEIGHT_M;
+  player.vy = 0;
+  player.grounded = true;
+  player.crouchOffset = 0;
+  player.bobOffsetY = 0;
+}
+
 /** Removes a baked tree and automatically returns any torches attached to it to the hotbar. */
 function removeWorldTreeById(treeId: number): number[] {
   const removedIds = world.removeTreeById(treeId);
@@ -535,6 +702,8 @@ async function saveCurrentGame(
     return { ok: false, message: 'No active map to save.' };
   }
   flushPendingTorchSave();
+  flushPendingCampfireSave();
+  flushPendingLogStoolSave();
   const existingId = currentMapMeta?.id;
   if (!existingId && !nameOverride) {
     return { ok: false, message: '', needsName: true };
@@ -546,6 +715,8 @@ async function saveCurrentGame(
   currentMapData.removedStumpKeys = world.getRemovedStumpKeys();
   currentMapData.removedStoneKeys = world.getRemovedStoneKeys();
   currentMapData.placedTorches = placedTorches.getRecords();
+  currentMapData.placedCampfires = placedCampfires.getRecords();
+  currentMapData.placedLogStools = placedLogStools.getRecords();
   currentMapData.torchCount = hotbar.state.getTorchCount();
   currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
   currentMapData.bagSlots = hotbar.state.getBagSnapshot();
@@ -1042,6 +1213,9 @@ function resumeGame(): void {
 
 function unloadActiveWorld(): void {
   flushPendingTorchSave();
+  flushPendingCampfireSave();
+  flushPendingLogStoolSave();
+  sittingStoolId = null;
   paused = false;
   needsPausedRender = false;
   pauseMenu.hide();
@@ -1049,13 +1223,20 @@ function unloadActiveWorld(): void {
   weatherPanel.setOpen(false);
   inventoryPanel.setOpen(false);
   torchHintEl.classList.add('hidden');
+  campfireHintEl.classList.add('hidden');
+  lastCampfireHintText = '';
   placedTorches.clear();
+  placedCampfires.clear();
+  placedLogStools.clear();
   woodChopping.clear();
   chopTracker.reset();
   chopBar.hide();
   lastChopTarget = null;
   chopPunchTimer = 0;
   lastAimEval = _emptyAimEval;
+  lastCampfireAim = _emptyCampfireAim;
+  lastLogStoolAim = _emptyLogStoolAim;
+  campfireBurnFlushAccum = 0;
   releasePointerLockSilently();
   controls.enabled = false;
   controls.clearInputs();
@@ -1414,6 +1595,8 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   hotbar.state.loadSlotsSnapshot(data.hotbarSlots, loadedCount);
   hotbar.state.loadBagSnapshot(data.bagSlots);
   placedTorches.loadRecords(data.placedTorches);
+  placedCampfires.loadRecords(data.placedCampfires);
+  placedLogStools.loadRecords(data.placedLogStools);
   if (data.removedTreeIds && data.removedTreeIds.length > 0) {
     const refunded = placedTorches.removeAttachedToTreeIds(new Set(data.removedTreeIds), false);
     if (refunded.length > 0) {
@@ -1456,12 +1639,88 @@ controls.onToggle('weather', () => {
 
 controls.onToggle('torchRotate', () => {
   if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) return;
+  if (hotbar.state.isCampfireHeld()) {
+    placedCampfires.rotatePreviewStep();
+    return;
+  }
+  if (isWoodItemId(hotbar.state.getHeldHandItem())) {
+    placedLogStools.rotatePreviewStep();
+    return;
+  }
   if (!hotbar.state.isTorchHeld()) return;
   placedTorches.rotatePreviewStep();
 });
 
+// Claim KeyF solely while aiming directly at a placed campfire so F adds fuel instead of toggling fly
+controls.setFlyGuard(() => (
+  appScreen === 'game' &&
+  !paused &&
+  controls.isLocked &&
+  !camUnderwater &&
+  !optionsPanel.isOpen() &&
+  !loadMapPanel.isOpen() &&
+  !biomePanel.isOpen() &&
+  !weatherPanel.isOpen() &&
+  !inventoryPanel.isOpen() &&
+  lastCampfireAim.aimedCampfireId !== null
+));
+
+controls.onToggle('campfireFuel', () => {
+  if (appScreen !== 'game' || paused || !controls.isLocked || camUnderwater || inventoryPanel.isOpen()) return;
+  const cfId = lastCampfireAim.aimedCampfireId;
+  if (!cfId) return;
+  const fuelSrc = chooseCampfireFuelItem(hotbar.state);
+  if (!fuelSrc) return;
+  const added = placedCampfires.addFuel(cfId, fuelSrc.seconds);
+  if (added <= 0) return;
+  const consumed = hotbar.state.consumeInventoryItem(fuelSrc.item, 1);
+  if (!consumed.ok) return;
+  hotbar.syncSlots(consumed.touchedHotbar);
+  if (currentMapData) {
+    currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
+    currentMapData.bagSlots = hotbar.state.getBagSnapshot();
+    currentMapData.torchCount = hotbar.state.getTorchCount();
+  }
+  audio.playCampfireFuel();
+  persistCampfireState();
+  persistTorchState();
+});
+
 controls.onToggle('torchToggle', () => {
   if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen()) return;
+  // Already sitting on a log stool: E stands back up cleanly
+  if (sittingStoolId) {
+    standUpFromLogStool();
+    return;
+  }
+  // Aiming directly at a campfire lets E light/extinguish it
+  if (controls.isLocked && !camUnderwater && !inventoryPanel.isOpen() && lastCampfireAim.aimedCampfireId) {
+    const result = placedCampfires.toggleLit(lastCampfireAim.aimedCampfireId);
+    if (result === 'lit') {
+      audio.playCampfireLight();
+      persistCampfireState();
+    } else if (result === 'extinguished') {
+      audio.playCampfireExtinguish();
+      persistCampfireState();
+    }
+    return;
+  }
+  // Aiming directly at a placed log stool lets E sit down on it
+  if (controls.isLocked && !camUnderwater && !inventoryPanel.isOpen() && lastLogStoolAim.aimedStoolId) {
+    const pose = placedLogStools.getSeatPose(lastLogStoolAim.aimedStoolId);
+    if (pose) {
+      controls.flyMode = false;
+      sitReturnX = player.x;
+      sitReturnZ = player.z;
+      sitEnteredAtMs = performance.now();
+      sittingStoolId = pose.id;
+      player.vy = 0;
+      player.grounded = true;
+      player.crouchOffset = 0;
+      player.bobOffsetY = 0;
+      return;
+    }
+  }
   // Aiming directly at a placed torch keeps E toggling/relighting it; otherwise E opens Inventory & Crafting
   if (controls.isLocked && !camUnderwater && !inventoryPanel.isOpen() && lastAimEval.aimedTorchId) {
     const nowLit = placedTorches.toggleLit(lastAimEval.aimedTorchId);
@@ -1477,7 +1736,39 @@ controls.onToggle('torchToggle', () => {
 
 controls.onMouseAction('secondary', () => {
   if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) return;
-  if (camUnderwater || !hotbar.state.isTorchHeld()) return;
+  if (camUnderwater || sittingStoolId) return;
+  if (hotbar.state.isCampfireHeld()) {
+    const ev = lastCampfireAim.placement;
+    if (!ev || !ev.valid) return;
+    const consumed = hotbar.state.consumeInventoryItem('campfire', 1);
+    if (!consumed.ok) return;
+    placedCampfires.placeFromEval(ev, CAMPFIRE_INITIAL_FUEL_S);
+    hotbar.syncSlots(consumed.touchedHotbar);
+    if (currentMapData) {
+      currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
+      currentMapData.bagSlots = hotbar.state.getBagSnapshot();
+    }
+    audio.playCampfirePlace();
+    persistCampfireState();
+    return;
+  }
+  const heldWood = hotbar.state.getHeldHandItem();
+  if (isWoodItemId(heldWood)) {
+    const ev = lastLogStoolAim.placement;
+    if (!ev || !ev.valid) return;
+    const consumed = hotbar.state.consumeInventoryItem(heldWood, 1);
+    if (!consumed.ok) return;
+    placedLogStools.placeFromEval(ev, heldWood);
+    hotbar.syncSlots(consumed.touchedHotbar);
+    if (currentMapData) {
+      currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
+      currentMapData.bagSlots = hotbar.state.getBagSnapshot();
+    }
+    audio.playWoodChop();
+    persistLogStoolState();
+    return;
+  }
+  if (!hotbar.state.isTorchHeld()) return;
   const hit = lastAimEval.placementHit;
   if (!hit) return;
   if (!hotbar.state.consumeTorch()) return;
@@ -1565,8 +1856,9 @@ function performChopHit(): void {
   audio.playWoodBreak();
   if (hit.kind === 'tree' && hit.treeId !== undefined) {
     removeWorldTreeById(hit.treeId);
+    const stickDrops = computeTreeStickDropCount(hit.heightM, hit.radiusM);
     if (treeInfo) {
-      woodChopping.spawnFallingTree(treeInfo, _playerVec.x, _playerVec.z, res.dropCount);
+      woodChopping.spawnFallingTree(treeInfo, _playerVec.x, _playerVec.z, res.dropCount, stickDrops);
     } else {
       woodChopping.spawnWoodDropsBurst(
         hit.originX,
@@ -1577,6 +1869,16 @@ function performChopHit(): void {
         hit.originZ,
         res.dropCount,
         woodItem,
+      );
+      woodChopping.spawnWoodDropsBurst(
+        hit.originX + 0.4,
+        hit.originY + 0.6,
+        hit.originZ - 0.3,
+        hit.originX + 1.8,
+        hit.originY + 0.6,
+        hit.originZ + 0.3,
+        stickDrops,
+        'stick',
       );
     }
   } else if (hit.kind === 'log') {
@@ -1607,6 +1909,176 @@ function performChopHit(): void {
   lastChopTarget = null;
 }
 
+function performCampfireHit(cfId: string): void {
+  if (camUnderwater) return;
+  const rec = placedCampfires.getRecordById(cfId);
+  if (!rec) return;
+  const held = hotbar.state.getHeldHandItem();
+  const cooldownS = getChopCooldownForItem(held, 'campfire');
+  if (!chopTracker.canSwing(elapsed, cooldownS)) return;
+
+  const hit: ChopTargetHit = {
+    kind: 'campfire',
+    key: `cf:${cfId}`,
+    label: 'Campfire',
+    dist: 0,
+    x: rec.x,
+    y: rec.y + 0.22,
+    z: rec.z,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    originX: rec.x,
+    originY: rec.y,
+    originZ: rec.z,
+    heightM: 0.5,
+    radiusM: 0.56,
+  };
+  const damage = getChopDamageForItem(held, 'campfire');
+  const res = chopTracker.applyHit(hit, elapsed, damage);
+  chopPunchTimer = held === 'stone_axe' ? 0.08 : 0.11;
+  heldItem.triggerSwing(held === 'stone_axe' ? 0.21 : 0.26);
+  audio.playWoodChop();
+  woodChopping.spawnHitSplinters(
+    rec.x,
+    rec.y + 0.20,
+    rec.z,
+    0,
+    1,
+    0,
+    res.broken ? 5 : 3,
+    'wood',
+    'wood_oak',
+  );
+  woodChopping.spawnHitSplinters(
+    rec.x,
+    rec.y + 0.12,
+    rec.z,
+    0,
+    1,
+    0,
+    res.broken ? 5 : 2,
+    'stone',
+  );
+
+  if (!res.broken) {
+    chopBar.show(
+      {
+        label: res.label,
+        hp: res.hp,
+        maxHp: res.maxHp,
+        remainingRatio: res.remainingRatio,
+      },
+      true,
+    );
+    return;
+  }
+
+  chopBar.hide();
+  const broken = placedCampfires.breakCampfire(cfId);
+  if (!broken) return;
+  audio.playWoodBreak();
+  audio.playStoneBreak();
+  woodChopping.spawnHitSplinters(broken.x, broken.y + 0.08, broken.z, 0, 1, 0, 3, 'dust');
+  const drops = computeCampfireBreakDrops();
+  woodChopping.spawnWoodDropsBurst(
+    broken.x - 0.35,
+    broken.y + 0.24,
+    broken.z - 0.35,
+    broken.x + 0.35,
+    broken.y + 0.24,
+    broken.z + 0.35,
+    drops.sticks,
+    'stick',
+  );
+  woodChopping.spawnWoodDropsBurst(
+    broken.x - 0.42,
+    broken.y + 0.18,
+    broken.z + 0.32,
+    broken.x + 0.42,
+    broken.y + 0.18,
+    broken.z - 0.32,
+    drops.stones,
+    'stone',
+  );
+  lastCampfireAim = _emptyCampfireAim;
+  persistCampfireState();
+}
+
+function performLogStoolHit(stoolId: string): void {
+  if (camUnderwater) return;
+  const rec = placedLogStools.getRecordById(stoolId);
+  if (!rec) return;
+  const held = hotbar.state.getHeldHandItem();
+  const cooldownS = getChopCooldownForItem(held, 'log_stool');
+  if (!chopTracker.canSwing(elapsed, cooldownS)) return;
+
+  const hit: ChopTargetHit = {
+    kind: 'log_stool',
+    key: `ls:${stoolId}`,
+    label: 'Log Seat',
+    dist: 0,
+    x: rec.x,
+    y: rec.y + 0.25,
+    z: rec.z,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    originX: rec.x,
+    originY: rec.y,
+    originZ: rec.z,
+    heightM: 0.48,
+    radiusM: 0.23,
+  };
+  const damage = getChopDamageForItem(held, 'log_stool');
+  const res = chopTracker.applyHit(hit, elapsed, damage);
+  chopPunchTimer = held === 'stone_axe' ? 0.08 : 0.11;
+  heldItem.triggerSwing(held === 'stone_axe' ? 0.21 : 0.26);
+  audio.playWoodChop();
+  woodChopping.spawnHitSplinters(
+    rec.x,
+    rec.y + 0.24,
+    rec.z,
+    0,
+    1,
+    0,
+    res.broken ? 6 : 3,
+    'wood',
+    rec.woodItem,
+  );
+
+  if (!res.broken) {
+    chopBar.show(
+      {
+        label: res.label,
+        hp: res.hp,
+        maxHp: res.maxHp,
+        remainingRatio: res.remainingRatio,
+      },
+      true,
+    );
+    return;
+  }
+
+  chopBar.hide();
+  if (sittingStoolId === stoolId) standUpFromLogStool();
+  const broken = placedLogStools.breakLogStool(stoolId);
+  if (!broken) return;
+  audio.playWoodBreak();
+  woodChopping.spawnWoodDropsBurst(
+    broken.x - 0.15,
+    broken.y + 0.30,
+    broken.z - 0.15,
+    broken.x + 0.15,
+    broken.y + 0.30,
+    broken.z + 0.15,
+    1,
+    broken.woodItem,
+  );
+  lastLogStoolAim = _emptyLogStoolAim;
+  persistLogStoolState();
+}
+
 controls.onMouseAction('primary', () => {
   if (appScreen !== 'game' || paused || optionsPanel.isOpen() || loadMapPanel.isOpen() || biomePanel.isOpen() || weatherPanel.isOpen() || inventoryPanel.isOpen()) return;
   // 1) Breaking a placed torch takes priority when aimed directly at it (click only, not hold)
@@ -1621,7 +2093,19 @@ controls.onMouseAction('primary', () => {
     return;
   }
 
-  // 2) Wood chopping: hit any tree, fallen log, or tree stump within reach
+  // 2) Breaking a placed campfire in max 2 hits (drops sticks and 3-4 stones)
+  if (lastCampfireAim.aimedCampfireId) {
+    performCampfireHit(lastCampfireAim.aimedCampfireId);
+    return;
+  }
+
+  // 3) Breaking a placed log seat in max 2 hits (returns the matching wood log)
+  if (lastLogStoolAim.aimedStoolId && lastLogStoolAim.aimedStoolId !== sittingStoolId) {
+    performLogStoolHit(lastLogStoolAim.aimedStoolId);
+    return;
+  }
+
+  // 4) Wood chopping: hit any tree, fallen log, or tree stump within reach
   performChopHit();
 });
 
@@ -1753,6 +2237,7 @@ const _waterQuery = (wx: number, wz: number) => heightfieldWorld.getWaterAt(wx, 
 const _forestEnv: ForestCollisionEnv = {
   collectTrunks: (px, pz, rad, out) => {
     world.collectNearbyTrunks(px, pz, rad, out);
+    placedLogStools.collectColliders(px, pz, rad, out, sittingStoolId);
   },
   collectLogs: (px, pz, rad, out) => {
     world.collectNearbyLogs(px, pz, rad, out);
@@ -1834,6 +2319,24 @@ function renderWorldFrame(dtSim: number): void {
   // Update placed torches (fixed 1/2/4-light pool, distant flame glows, pooled sparks)
   placedTorches.update(dtSim, elapsed, _playerVec);
 
+  // Update placed campfires (fuel burns strictly on dtSim > 0, never while paused)
+  let anyCampfireExtinguished = false;
+  placedCampfires.update(dtSim, elapsed, _playerVec, () => {
+    anyCampfireExtinguished = true;
+  });
+  if (anyCampfireExtinguished) {
+    audio.playCampfireExtinguish();
+    persistCampfireState();
+  } else if (dtSim > 0 && placedCampfires.hasLitCampfire()) {
+    campfireBurnFlushAccum += dtSim;
+    if (campfireBurnFlushAccum >= 10) {
+      campfireBurnFlushAccum = 0;
+      persistCampfireState();
+    }
+  } else {
+    campfireBurnFlushAccum = 0;
+  }
+
   // Evaluate 3 m aim target for placement preview, break, wood chopping, and tiny "E" hint
   const canAim = appScreen === 'game' && !paused && !camUnderwater && !optionsPanel.isOpen() && !loadMapPanel.isOpen() && !biomePanel.isOpen() && !weatherPanel.isOpen() && !inventoryPanel.isOpen();
   if (canAim) {
@@ -1850,7 +2353,77 @@ function renderWorldFrame(dtSim: number): void {
       hotbar.state.isTorchHeld(),
       elapsed,
     );
-    torchHintEl.classList.toggle('hidden', lastAimEval.aimedTorchId === null);
+    lastCampfireAim = placedCampfires.evaluateAim(
+      _playerVec.x, _playerVec.y, _playerVec.z,
+      _aimDir.x, _aimDir.y, _aimDir.z,
+      _aimQuery,
+      hotbar.state.isCampfireHeld(),
+      elapsed,
+    );
+    const heldForStool = hotbar.state.getHeldHandItem();
+    lastLogStoolAim = placedLogStools.evaluateAim(
+      _playerVec.x, _playerVec.y, _playerVec.z,
+      _aimDir.x, _aimDir.y, _aimDir.z,
+      _aimQuery,
+      placedCampfires.getRecords(),
+      !sittingStoolId && isWoodItemId(heldForStool),
+      elapsed,
+    );
+
+    if (sittingStoolId !== null) {
+      const msg = 'E / Space / WASD Stand';
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
+    } else if (lastCampfireAim.aimedCampfireId !== null) {
+      const fuelText = formatCampfireFuel(lastCampfireAim.aimedCampfireFuel);
+      const fuelSrc = chooseCampfireFuelItem(hotbar.state);
+      const actionText = lastCampfireAim.aimedCampfireLit
+        ? 'E Extinguish'
+        : lastCampfireAim.aimedCampfireFuel > 0
+          ? 'E Light'
+          : 'No Fuel';
+      const addText = fuelSrc ? ` · F +${fuelSrc.item === 'stick' ? 'Stick' : 'Wood'}` : '';
+      const msg = `${actionText}${addText} (${fuelText})`;
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
+    } else if (lastLogStoolAim.aimedStoolId !== null) {
+      const msg = 'E Sit';
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
+    } else if (hotbar.state.isCampfireHeld() && lastCampfireAim.placement && !lastCampfireAim.placement.valid) {
+      const rKey = lastCampfireAim.placement.reason;
+      const msg = rKey ? CAMPFIRE_INVALID_LABELS[rKey] : 'Invalid spot';
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
+    } else if (isWoodItemId(heldForStool) && lastLogStoolAim.placement && !lastLogStoolAim.placement.valid) {
+      const rKey = lastLogStoolAim.placement.reason;
+      const msg = rKey ? LOG_STOOL_INVALID_LABELS[rKey] : 'Invalid spot';
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
+    } else {
+      campfireHintEl.classList.add('hidden');
+      torchHintEl.classList.toggle('hidden', lastAimEval.aimedTorchId === null);
+    }
 
     // Choppable target raycast (ALL trees including dwarf pines, fallen logs, stumps, and ground stones)
     world.collectNearbyChoppableTrees(_playerVec.x, _playerVec.z, 6.0, _chopTreesScratch);
@@ -1866,21 +2439,44 @@ function renderWorldFrame(dtSim: number): void {
       CHOP_REACH_M,
       _chopStonesScratch,
     );
-    chopBar.setReticleHighlight(lastAimEval.aimedTorchId ? 'torch' : lastChopTarget ? 'chop' : 'none');
+    chopBar.setReticleHighlight(
+      lastCampfireAim.aimedCampfireId || lastAimEval.aimedTorchId || (lastLogStoolAim.aimedStoolId && lastLogStoolAim.aimedStoolId !== sittingStoolId)
+        ? 'torch'
+        : lastChopTarget
+          ? 'chop'
+          : 'none',
+    );
 
-    // Hold-to-chop: swing at the pace of the currently equipped tool (much faster with a Stone Axe)
-    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId && lastChopTarget) {
-      const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), lastChopTarget.kind);
-      if (chopTracker.canSwing(elapsed, heldCooldown)) {
-        performChopHit();
+    // Hold-to-chop: swing at aimed campfire, log seat, or chop target at the pace of the equipped tool
+    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId) {
+      if (lastCampfireAim.aimedCampfireId) {
+        const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), 'campfire');
+        if (chopTracker.canSwing(elapsed, heldCooldown)) {
+          performCampfireHit(lastCampfireAim.aimedCampfireId);
+        }
+      } else if (lastLogStoolAim.aimedStoolId && lastLogStoolAim.aimedStoolId !== sittingStoolId) {
+        const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), 'log_stool');
+        if (chopTracker.canSwing(elapsed, heldCooldown)) {
+          performLogStoolHit(lastLogStoolAim.aimedStoolId);
+        }
+      } else if (lastChopTarget) {
+        const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), lastChopTarget.kind);
+        if (chopTracker.canSwing(elapsed, heldCooldown)) {
+          performChopHit();
+        }
       }
     }
   } else {
     placedTorches.hidePreview();
+    placedCampfires.hidePreview();
+    placedLogStools.hidePreview();
     lastAimEval = _emptyAimEval;
+    lastCampfireAim = _emptyCampfireAim;
+    lastLogStoolAim = _emptyLogStoolAim;
     lastChopTarget = null;
     chopBar.setReticleHighlight('none');
     torchHintEl.classList.add('hidden');
+    campfireHintEl.classList.add('hidden');
   }
 
   // Advance chopping progress auto-hide & 3D falling trees / dropped logs / auto-pickup
@@ -2236,6 +2832,13 @@ function renderWorldFrame(dtSim: number): void {
   );
 
   if (dtSim > 0) {
+    const forestDensity = world.vegetation.sampleForestAt(player.x, player.z)?.density ?? 0;
+    const mountainTopFactor = computeMountainTopFactor(
+      _playerVec.y,
+      sharedUniforms.uTreeLineM.value,
+      loadedMinElev,
+      loadedMaxElev,
+    );
     audio.update(
       dtSim,
       wState.windSpeed,
@@ -2245,6 +2848,8 @@ function renderWorldFrame(dtSim: number): void {
       rainPrecip,
       snowPrecip,
       stormAmt,
+      forestDensity,
+      mountainTopFactor,
     );
     if (wState.pendingThunder) {
       const ev = wState.pendingThunder;
@@ -2376,7 +2981,27 @@ function tick(): void {
 
   const loadedForBounds = heightfieldWorld.loadedMap;
   const worldBounds = loadedForBounds ? { halfM: loadedForBounds.halfM, padM: BORDER_PAD_M } : undefined;
-  stepPlayer(player, controls, sampler, CONFIG, dt, undefined, _forestEnv, _waterQuery, worldBounds);
+  if (sittingStoolId !== null) {
+    const inp = controls.input;
+    const wantsStand =
+      performance.now() - sitEnteredAtMs > 220 &&
+      (inp.forward || inp.back || inp.left || inp.right || inp.jump);
+    const pose = placedLogStools.getSeatPose(sittingStoolId);
+    if (!pose || wantsStand) {
+      standUpFromLogStool();
+    } else {
+      const k = Math.min(1, dt * 11.5);
+      player.x = lerp(player.x, pose.x, k);
+      player.y = lerp(player.y, pose.eyeY, k);
+      player.z = lerp(player.z, pose.z, k);
+      player.vy = 0;
+      player.grounded = true;
+      player.bobOffsetY = 0;
+      player.crouchOffset = 0;
+    }
+  } else {
+    stepPlayer(player, controls, sampler, CONFIG, dt, undefined, _forestEnv, _waterQuery, worldBounds);
+  }
   heightfieldWorld.update(player.x, player.z, dt);
 
   renderWorldFrame(dt);
@@ -2433,12 +3058,14 @@ else rafId = requestAnimationFrame(tick);
 };
 
 window.addEventListener('pagehide', flushPendingTorchSave);
+window.addEventListener('pagehide', flushPendingCampfireSave);
 
 window.addEventListener('beforeunload', () => {
   disposed = true;
   cancelAnimationFrame(rafId);
   clearTimeout(rafId);
   window.removeEventListener('pagehide', flushPendingTorchSave);
+  window.removeEventListener('pagehide', flushPendingCampfireSave);
   window.removeEventListener('resize', handleResize);
   window.removeEventListener('pointerdown', unlockAudio);
   window.removeEventListener('keydown', unlockAudio);
@@ -2449,10 +3076,13 @@ window.addEventListener('beforeunload', () => {
   hotbar.dispose();
   chopBar.dispose();
   torchHintEl.remove();
+  campfireHintEl.remove();
   woodChopping.dispose();
   heldItem.dispose();
   woodLib.dispose();
   placedTorches.dispose();
+  placedCampfires.dispose();
+  placedLogStools.dispose();
   torch.dispose();
   mainMenu.dispose();
   pauseMenu.dispose();

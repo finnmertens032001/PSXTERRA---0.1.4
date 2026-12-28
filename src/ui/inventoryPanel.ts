@@ -213,27 +213,30 @@ export class InventoryPanel {
     craftHead.append(craftTitle, createAqBadge(`${CRAFTING_RECIPES.length}`, 'info'));
     craftCol.appendChild(craftHead);
 
-    // Compact category filter row
-    const filterRow = document.createElement('div');
-    filterRow.className = 'grid grid-cols-5 gap-1';
-    const filters: ReadonlyArray<{ id: RecipeFilter; label: string }> = [
-      { id: 'all', label: 'All' },
-      { id: 'plank', label: 'Planks' },
-      { id: 'stick', label: 'Sticks' },
-      { id: 'floor', label: 'Floors' },
-      { id: 'tool', label: 'Tools' },
-    ];
-    for (const f of filters) {
-      const btn = createAqButton(f.label, {
-        variant: f.id === 'all' ? 'active' : 'silver',
-        size: 'xs',
-        extraClass: 'justify-center px-1',
-        onClick: () => this.setFilter(f.id),
-      });
-      this.filterBtns.set(f.id, btn);
-      filterRow.appendChild(btn);
+    // Compact category filter row (hidden when only one recipe is available)
+    if (CRAFTING_RECIPES.length > 1) {
+      const filterRow = document.createElement('div');
+      filterRow.className = 'grid grid-cols-6 gap-1';
+      const filters: ReadonlyArray<{ id: RecipeFilter; label: string }> = [
+        { id: 'all', label: 'All' },
+        { id: 'plank', label: 'Planks' },
+        { id: 'stick', label: 'Sticks' },
+        { id: 'floor', label: 'Floors' },
+        { id: 'tool', label: 'Tools' },
+        { id: 'camp', label: 'Camp' },
+      ];
+      for (const f of filters) {
+        const btn = createAqButton(f.label, {
+          variant: f.id === 'all' ? 'active' : 'silver',
+          size: 'xs',
+          extraClass: 'justify-center px-1',
+          onClick: () => this.setFilter(f.id),
+        });
+        this.filterBtns.set(f.id, btn);
+        filterRow.appendChild(btn);
+      }
+      craftCol.appendChild(filterRow);
     }
-    craftCol.appendChild(filterRow);
 
     const recipeList = document.createElement('div');
     recipeList.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-1.5 overflow-x-hidden overflow-y-auto pr-0.5';
