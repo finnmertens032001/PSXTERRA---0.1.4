@@ -24,6 +24,7 @@ import {
   type ChoppableStumpCollider,
 } from './woodChoppingState';
 import { resolveLogWoodItemId, resolveStumpWoodItemId } from './woodTypes';
+import { buildProceduralNaturalLogGeometry } from './physicalLogMesh';
 import {
   fitFallenLogToTerrain,
   generateCellInstances,
@@ -1737,10 +1738,10 @@ export class VegetationSystem {
     this.matGeo = buildGroundMatGeometry();
     this.boulderGeo = buildLowPolyBoulderGeometry();
     this.mossGeo = buildMossCushionGeometry();
-    // Centered capped splintered fallen log variants; all stumps use X-plane cardGeo matching trees
-    this.logGeo = buildCenteredLogGeometry();
-    this.logMossyGeo = buildMossyDecayedLogGeometry();
-    this.logBranchGeo = buildBrokenBranchLogGeometry();
+    // Natural varied low-poly organic fallen log trunk variants; all stumps use X-plane cardGeo matching trees
+    this.logGeo = buildProceduralNaturalLogGeometry(0);
+    this.logMossyGeo = buildProceduralNaturalLogGeometry(1);
+    this.logBranchGeo = buildProceduralNaturalLogGeometry(2);
 
     this.coniferMat = makeFoliageBandMaterial(foliage.conifer, this.uniforms, 0.0, 'near', 0.032, false);
     this.broadMat = makeFoliageBandMaterial(foliage.broadleaf, this.uniforms, 0.0, 'near', 0.036, true);
@@ -2769,6 +2770,7 @@ export class VegetationSystem {
             radius: fit.radiusM,
             lengthM: fit.lengthM,
             woodItem: resolveLogWoodItemId(gk === 'dryLog', inst.species),
+            species: inst.species,
           });
           woodAnchors.push({
             x: fit.cx,

@@ -85,7 +85,25 @@ interface FallingTreeSlot {
   dropCount: number;
   stickDropCount: number;
   woodItem: WoodItemId;
+  species: ForestSpeciesCode;
+  trunkRadiusM: number;
+  treeId: number;
   leafColorHex: number;
+}
+
+export interface FallenTreeTrunkEvent {
+  treeId: number;
+  woodItem: WoodItemId;
+  species: ForestSpeciesCode;
+  heightM: number;
+  trunkRadiusM: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  seed: number;
 }
 
 interface WoodDropSlot {
@@ -380,6 +398,9 @@ export class WoodChoppingSystem {
         dropCount: 1,
         stickDropCount: 0,
         woodItem: 'wood_oak',
+        species: SPECIES_BROADLEAF,
+        trunkRadiusM: 0.25,
+        treeId: 0,
         leafColorHex: 0x4b6a2c,
       });
     }
@@ -619,6 +640,9 @@ export class WoodChoppingSystem {
     slot.dropCount = Math.max(1, dropCount);
     slot.stickDropCount = Math.max(0, Math.round(stickDropCount));
     slot.woodItem = woodItem;
+    slot.species = info.species;
+    slot.trunkRadiusM = info.trunkRadiusM;
+    slot.treeId = info.id;
     slot.leafColorHex = 0x4b6a2c;
     slot.pivot.visible = true;
 
@@ -734,6 +758,7 @@ export class WoodChoppingSystem {
     playerPos: THREE.Vector3,
     onPickupWood: (woodItem: DropItemId, count: number) => number,
     onTreeImpact?: (x: number, z: number, heightM: number) => void,
+    onTreeFallComplete?: (event: FallenTreeTrunkEvent) => void,
   ): void {
     const step = Math.min(0.05, Math.max(0, dt));
 
@@ -782,6 +807,20 @@ export class WoodChoppingSystem {
           this.spawnWoodDropsBurst(sx, sy, sz, ex, ey, ez, ft.stickDropCount, 'stick');
         }
         this.spawnHitSplinters((ax + bx) * 0.5, (ay + by) * 0.5 + 0.4, (az + bz) * 0.5, 0, 1, 0, 6, 'wood', ft.woodItem);
+        onTreeFallComplete?.({
+          treeId: ft.treeId,
+          woodItem: ft.woodItem,
+          species: ft.species,
+          heightM: ft.heightM,
+          trunkRadiusM: ft.trunkRadiusM,
+          ax,
+          ay,
+          az,
+          bx,
+          by,
+          bz,
+          seed: ((ft.treeId * 0.61803398875) % 1 + 1) % 1,
+        });
 
         ft.active = false;
         ft.pivot.visible = false;

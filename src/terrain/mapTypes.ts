@@ -440,6 +440,35 @@ export interface SavedLogStool {
   seed: number;
 }
 
+/** Persisted natural physical fallen log / cut trunk segment saved with the map. */
+export interface SavedPhysicalLog {
+  id: string;
+  woodItem: 'wood_oak' | 'wood_pine' | 'wood_birch';
+  species: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  /** Full original uncut trunk length in metres. */
+  lengthM: number;
+  /** Full original trunk base radius (u=0) in metres. */
+  baseRadiusM: number;
+  /** Full original trunk tip radius (u=1) in metres. */
+  tipRadiusM: number;
+  /** Subtle lateral curvature offset at mid-trunk (local X, metres). */
+  bendX: number;
+  /** Subtle vertical curvature offset at mid-trunk (local Y, metres). */
+  bendY: number;
+  /** Deterministic seed controlling polygon sides, surface wobble & bulge. */
+  seed: number;
+  /** Normalized start slice along original trunk [0..1). */
+  u0: number;
+  /** Normalized end slice along original trunk (u0..1]. */
+  u1: number;
+}
+
 /** Pure scenery-only outside landscape snapshot extending past each edge of the playable map. */
 export interface OuterLandscapeData {
   /** How far past each edge the outer ring extends (m), typically 8000 m. */
@@ -520,6 +549,8 @@ export interface GeneratedMapData {
   placedCampfires?: SavedCampfire[];
   /** Placed wood log stools persisted with the map (optional for backward compatibility). */
   placedLogStools?: SavedLogStool[];
+  /** Physical natural fallen logs & cut trunk segments persisted with the map. */
+  physicalLogs?: SavedPhysicalLog[];
   /** Remaining torch count in hotbar slot 1 (0..100, defaults to 16). */
   torchCount?: number;
   /** Full hotbar slots 1..9 snapshot (supports stacked wood & torches up to 100 each). */

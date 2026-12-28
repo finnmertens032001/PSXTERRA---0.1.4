@@ -1476,6 +1476,60 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             return true;
           };
 
+          // Environment-aware fallen log proportions matched to local tree species (no uniform clones!)
+          const speciesLogDims = (sp: ForestSpeciesCode, isDryLog = false): { diaM: number; lenM: number } => {
+            const r1 = varS;
+            const r2 = varU;
+            const r3 = varV;
+            const isPale =
+              !isDryLog &&
+              (sp === SPECIES_BIRCH ||
+                sp === SPECIES_ASPEN ||
+                sp === SPECIES_BEECH ||
+                sp === SPECIES_RED_ALDER ||
+                sp === SPECIES_OLIVE_TREE ||
+                sp === SPECIES_ALEPPO_PINE ||
+                sp === SPECIES_BAOBAB);
+            const isConifer =
+              !isDryLog &&
+              (sp === SPECIES_CONIFER ||
+                sp === SPECIES_PINE ||
+                sp === SPECIES_DWARF_PINE ||
+                sp === SPECIES_MTN_PINE ||
+                sp === SPECIES_MTN_SAPLING ||
+                sp === SPECIES_MTN_SPRUCE_NARROW ||
+                sp === SPECIES_MTN_SPRUCE_FULL ||
+                sp === SPECIES_MTN_FIR ||
+                sp === SPECIES_MTN_DEAD_CONIFER ||
+                sp === SPECIES_LARCH ||
+                sp === SPECIES_UMBRELLA_PINE ||
+                sp === SPECIES_DOUGLAS_FIR ||
+                sp === SPECIES_WESTERN_REDCEDAR ||
+                sp === SPECIES_WESTERN_HEMLOCK ||
+                sp === SPECIES_SITKA_SPRUCE ||
+                sp === SPECIES_SIBERIAN_SPRUCE ||
+                sp === SPECIES_CYPRESS);
+            if (isConifer) {
+              // Tall conifers produce longer, straighter, moderately slender logs
+              const treeH = 6.2 + r1 * 10.5;
+              const diaM = clamp(treeH * (0.032 + r2 * 0.020), 0.22, 0.72);
+              const lenM = clamp(treeH * (0.34 + r3 * 0.16), 1.9, 6.9);
+              return { diaM, lenM };
+            }
+            if (isPale) {
+              // Birch/aspen/pale trees produce slimmer, lighter trunks
+              const treeH = 4.8 + r1 * 7.2;
+              const diaM = clamp(treeH * (0.028 + r2 * 0.017), 0.18, 0.50);
+              const lenM = clamp(treeH * (0.30 + r3 * 0.17), 1.5, 5.4);
+              return { diaM, lenM };
+            }
+            // Oak/broadleaf/dry logs: thicker, slightly shorter, varied stout trunks
+            const treeH = 5.4 + r1 * 8.4;
+            const diaM = clamp(treeH * (0.042 + r2 * 0.028), 0.24, 0.84);
+            const lenM = clamp(treeH * (0.28 + r3 * 0.15), 1.6, 5.9);
+            return { diaM, lenM };
+          };
+
           // Ecological mushroom selection driven by forest type, moisture, shade, and decaying wood proximity.
           // Preserves all 10 varieties (6 distinct ground species + single/cluster pairs + shelf fungi on wood).
           const pickMushroomKind = (
@@ -1561,7 +1615,8 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             const snowKeepProb = clamp(lerp(0.68, 0.34, snowDeep) * dScaleClamped, 0.0, 0.80);
             if (groundRoll < snowKeepProb && slopeDeg < 34) {
               if (isForestCore && varT > 0.90 && slopeDeg < 20) {
-                pushGround('fallenLog', 0.30 + varS * 0.22, 2.8 + varS * 3.8, undefined, 0);
+                const ld = speciesLogDims(sample.species);
+                pushGround('fallenLog', ld.diaM, ld.lenM, undefined, 0);
               } else if (isForestCore && varT > 0.85 && slopeDeg < 24) {
                 pushGround('stump', 0.48 + varS * 0.44, 0.54 + varS * 0.42);
               } else if (varT > 0.76) {
@@ -1647,7 +1702,8 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             if (groundRoll < wetProb) {
               const canMush = isForestCore && moisture >= 0.42 && season !== 'winter' && snowCov <= 0.08;
               if (isForestCore && varT > 0.93 && slopeDeg < 14) {
-                pushGround('fallenLog', 0.28 + varS * 0.20, 2.6 + varS * 3.2);
+                const ld = speciesLogDims(sample.species);
+                pushGround('fallenLog', ld.diaM * 0.92, ld.lenM * 0.92);
               } else if (isForestCore && varT > 0.89 && slopeDeg < 18) {
                 pushGround('stump', 0.46 + varS * 0.46, 0.50 + varS * 0.42);
               } else if (canMush && varT > 0.82 && hummockPatch > 0.54) {
@@ -1873,7 +1929,8 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
               } else if (prop === 'termiteMound') {
                 pushGround('termiteMound', 1.65 + varS * 1.45, 1.35 + varS * 0.95);
               } else if (prop === 'dryLog') {
-                pushGround('dryLog', 0.28 + varS * 0.20, 2.4 + varS * 3.0, undefined, 0);
+                const ld = speciesLogDims(sample.species, true);
+                pushGround('dryLog', ld.diaM * 0.88, ld.lenM * 0.86, undefined, 0);
               } else if (prop === 'bleachedBranch') {
                 pushGround('bleachedBranch', 0.42 + varS * 0.30, 1.05 + varS * 0.72);
               } else if (prop === 'thornBush') {
@@ -2052,7 +2109,8 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
 
               if (varT > 0.92 && slopeDeg < 20) {
                 const logYaw = ((varS % 1) + 1) % 1 * Math.PI * 2;
-                const placedLog = pushGround('fallenLog', 0.30 + varS * 0.24, 2.8 + varS * 3.8, undefined, 0);
+                const ld = speciesLogDims(sample.species);
+                const placedLog = pushGround('fallenLog', ld.diaM, ld.lenM, undefined, 0);
                 // Damp rotting log invites bracket fungi hugging the log, perimeter mushrooms, and mossy cushion
                 if (placedLog && canWoodShelf && varU > 0.12) {
                   const mx = wx + Math.cos(logYaw) * (0.28 + varU * 0.16);

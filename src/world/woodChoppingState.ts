@@ -56,6 +56,7 @@ export interface ChoppableLogCollider extends TorchLogCollider {
   key: string;
   lengthM: number;
   woodItem?: WoodItemId;
+  species?: number;
 }
 
 export interface ChoppableStumpCollider extends TorchStumpCollider {

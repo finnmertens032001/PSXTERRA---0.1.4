@@ -101,11 +101,17 @@ import { PauseMenu } from './ui/pauseMenu';
 import { MapGeneratorScreen } from './ui/mapGenerator';
 import { RegionSelectorScreen } from './ui/regionSelector';
 import { initUiTheme } from './ui/theme';
-import { updateCampfireSaveStateInDb, updateLogStoolSaveStateInDb, updateTorchSaveStateInDb } from './storage/mapStore';
+import {
+  updateCampfireSaveStateInDb,
+  updateLogStoolSaveStateInDb,
+  updatePhysicalLogsSaveStateInDb,
+  updateTorchSaveStateInDb,
+} from './storage/mapStore';
 import { computeNightLighting, lerpHex } from './world/nightLighting';
 import { PlacedTorchManager, type AimEvaluation } from './world/placedTorches';
 import { PlacedCampfireManager, type CampfireAimEvaluation } from './world/placedCampfires';
 import { PlacedLogStoolManager, type LogStoolAimEvaluation } from './world/placedLogStools';
+import { PhysicalLogManager, type PhysicalLogAimResult } from './world/physicalLogs';
 import type { LogStoolInvalidReason } from './world/logStoolState';
 import {
   CAMPFIRE_INITIAL_FUEL_S,
@@ -351,6 +357,8 @@ let lastCampfireAim: CampfireAimEvaluation = _emptyCampfireAim;
 let lastCampfireHintText = '';
 const woodLib = createWoodTextureLibrary();
 const placedLogStools = new PlacedLogStoolManager(scene, woodLib);
+const physicalLogs = new PhysicalLogManager(scene, woodLib);
+let lastPhysicalLogAim: PhysicalLogAimResult | null = null;
 const _emptyLogStoolAim: LogStoolAimEvaluation = { aimedStoolId: null, placement: null };
 let lastLogStoolAim: LogStoolAimEvaluation = _emptyLogStoolAim;
 let sittingStoolId: string | null = null;
@@ -658,6 +666,38 @@ function persistLogStoolState(): void {
   }
 }
 
+let physicalLogSaveTimer: number | null = null;
+let physicalLogSaveDirty = false;
+
+function flushPendingPhysicalLogsSave(): void {
+  if (physicalLogSaveTimer !== null) {
+    window.clearTimeout(physicalLogSaveTimer);
+    physicalLogSaveTimer = null;
+  }
+  if (!physicalLogSaveDirty || !currentMapMeta?.id || !currentMapData) return;
+  physicalLogSaveDirty = false;
+  camera.getWorldDirection(_aimDir);
+  const recs = physicalLogs.getRecordsForSave(_playerVec, _aimDir, sampler);
+  currentMapData.physicalLogs = recs;
+  void updatePhysicalLogsSaveStateInDb(currentMapMeta.id, recs);
+}
+
+function persistPhysicalLogsState(): void {
+  camera.getWorldDirection(_aimDir);
+  const recs = physicalLogs.getRecordsForSave(_playerVec, _aimDir, sampler);
+  if (currentMapData) {
+    currentMapData.physicalLogs = recs;
+  }
+  if (currentMapMeta?.id) {
+    physicalLogSaveDirty = true;
+    if (physicalLogSaveTimer !== null) window.clearTimeout(physicalLogSaveTimer);
+    physicalLogSaveTimer = window.setTimeout(() => {
+      physicalLogSaveTimer = null;
+      flushPendingPhysicalLogsSave();
+    }, 600);
+  }
+}
+
 function standUpFromLogStool(): void {
   if (!sittingStoolId) return;
   const pose = placedLogStools.getSeatPose(sittingStoolId);
@@ -706,6 +746,7 @@ async function saveCurrentGame(
   flushPendingTorchSave();
   flushPendingCampfireSave();
   flushPendingLogStoolSave();
+  flushPendingPhysicalLogsSave();
   const existingId = currentMapMeta?.id;
   if (!existingId && !nameOverride) {
     return { ok: false, message: '', needsName: true };
@@ -719,6 +760,8 @@ async function saveCurrentGame(
   currentMapData.placedTorches = placedTorches.getRecords();
   currentMapData.placedCampfires = placedCampfires.getRecords();
   currentMapData.placedLogStools = placedLogStools.getRecords();
+  camera.getWorldDirection(_aimDir);
+  currentMapData.physicalLogs = physicalLogs.getRecordsForSave(_playerVec, _aimDir, sampler);
   currentMapData.torchCount = hotbar.state.getTorchCount();
   currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
   currentMapData.bagSlots = hotbar.state.getBagSnapshot();
@@ -1217,6 +1260,7 @@ function unloadActiveWorld(): void {
   flushPendingTorchSave();
   flushPendingCampfireSave();
   flushPendingLogStoolSave();
+  flushPendingPhysicalLogsSave();
   sittingStoolId = null;
   paused = false;
   needsPausedRender = false;
@@ -1231,6 +1275,8 @@ function unloadActiveWorld(): void {
   placedCampfires.clear();
   farLights.clear();
   placedLogStools.clear();
+  physicalLogs.clear();
+  lastPhysicalLogAim = null;
   woodChopping.clear();
   chopTracker.reset();
   chopBar.hide();
@@ -1600,6 +1646,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   placedTorches.loadRecords(data.placedTorches);
   placedCampfires.loadRecords(data.placedCampfires);
   placedLogStools.loadRecords(data.placedLogStools);
+  physicalLogs.loadRecords(data.physicalLogs);
   if (data.removedTreeIds && data.removedTreeIds.length > 0) {
     const refunded = placedTorches.removeAttachedToTreeIds(new Set(data.removedTreeIds), false);
     if (refunded.length > 0) {
@@ -1696,6 +1743,16 @@ controls.onToggle('torchToggle', () => {
     standUpFromLogStool();
     return;
   }
+  // Currently carrying a physical fallen log: E sets it down cleanly in front of the player
+  if (controls.isLocked && !inventoryPanel.isOpen() && physicalLogs.isCarrying()) {
+    camera.getWorldDirection(_aimDir);
+    const placed = physicalLogs.dropCarried(_playerVec, _aimDir, sampler);
+    if (placed) {
+      audio.playWoodPickup();
+      persistPhysicalLogsState();
+    }
+    return;
+  }
   // Aiming directly at a campfire lets E light/extinguish it
   if (controls.isLocked && !camUnderwater && !inventoryPanel.isOpen() && lastCampfireAim.aimedCampfireId) {
     const result = placedCampfires.toggleLit(lastCampfireAim.aimedCampfireId);
@@ -1724,7 +1781,7 @@ controls.onToggle('torchToggle', () => {
       return;
     }
   }
-  // Aiming directly at a placed torch keeps E toggling/relighting it; otherwise E opens Inventory & Crafting
+  // Aiming directly at a placed torch keeps E toggling/relighting it
   if (controls.isLocked && !camUnderwater && !inventoryPanel.isOpen() && lastAimEval.aimedTorchId) {
     const nowLit = placedTorches.toggleLit(lastAimEval.aimedTorchId);
     if (nowLit !== null) {
@@ -1733,6 +1790,28 @@ controls.onToggle('torchToggle', () => {
       persistTorchState();
     }
     return;
+  }
+  // Aiming at a natural fallen log (dynamic or procedural) lets E pick it up bare-handed
+  if (
+    controls.isLocked &&
+    !camUnderwater &&
+    !inventoryPanel.isOpen() &&
+    lastPhysicalLogAim &&
+    lastPhysicalLogAim.source !== 'carried'
+  ) {
+    let targetId = lastPhysicalLogAim.id;
+    if (lastPhysicalLogAim.source === 'procedural' && lastPhysicalLogAim.procedural) {
+      const proc = lastPhysicalLogAim.procedural;
+      const promoted = physicalLogs.promoteProceduralLog(proc, sampler);
+      world.removeLogByKey(proc.key);
+      if (currentMapData) currentMapData.removedLogKeys = world.getRemovedLogKeys();
+      targetId = promoted.id;
+    }
+    if (targetId && physicalLogs.pickUp(targetId)) {
+      audio.playWoodPickup();
+      persistPhysicalLogsState();
+      return;
+    }
   }
   inventoryPanel.toggle();
 });
@@ -2108,7 +2187,41 @@ controls.onMouseAction('primary', () => {
     return;
   }
 
-  // 4) Wood chopping: hit any tree, fallen log, or tree stump within reach
+  // 4) Bare-hand freeform cutting on any fallen log (ground, procedural, or currently carried)
+  if (lastPhysicalLogAim) {
+    if (!lastPhysicalLogAim.hit.canCut) return;
+    camera.getWorldDirection(_aimDir);
+    let targetId = lastPhysicalLogAim.id;
+    if (lastPhysicalLogAim.source === 'procedural' && lastPhysicalLogAim.procedural) {
+      const proc = lastPhysicalLogAim.procedural;
+      const promoted = physicalLogs.promoteProceduralLog(proc, sampler);
+      world.removeLogByKey(proc.key);
+      if (currentMapData) currentMapData.removedLogKeys = world.getRemovedLogKeys();
+      targetId = promoted.id;
+    }
+    if (targetId) {
+      const cut = physicalLogs.cutLog(targetId, lastPhysicalLogAim.hit.t01, sampler, _aimDir);
+      if (cut) {
+        woodChopping.spawnHitSplinters(
+          cut.cutWorld.x,
+          cut.cutWorld.y,
+          cut.cutWorld.z,
+          0,
+          1,
+          0,
+          7,
+          'wood',
+          cut.a.woodItem,
+        );
+        chopPunchTimer = 0.14;
+        audio.playWoodChop();
+        persistPhysicalLogsState();
+      }
+    }
+    return;
+  }
+
+  // 5) Wood chopping: hit any standing tree, stump, or stone within reach
   performChopHit();
 });
 
@@ -2244,6 +2357,7 @@ const _forestEnv: ForestCollisionEnv = {
   },
   collectLogs: (px, pz, rad, out) => {
     world.collectNearbyLogs(px, pz, rad, out);
+    physicalLogs.collectNearbyColliders(px, pz, rad, out);
   },
   shrubDensityAt: (px, pz) => world.vegetation.sampleForestAt(px, pz)?.shrubDensity ?? 0,
 };
@@ -2347,6 +2461,7 @@ function renderWorldFrame(dtSim: number): void {
     world.collectNearbyTorchTrees(_playerVec.x, _playerVec.z, 5.5, _aimTreesScratch);
     _aimLogsScratch.length = 0;
     world.collectNearbyLogs(_playerVec.x, _playerVec.z, 6.5, _aimLogsScratch);
+    physicalLogs.collectNearbyColliders(_playerVec.x, _playerVec.z, 6.5, _aimLogsScratch);
     world.collectNearbyTorchStumps(_playerVec.x, _playerVec.z, 5.0, _aimStumpsScratch);
     world.collectNearbyTorchRocks(_playerVec.x, _playerVec.z, 5.5, _aimRocksScratch);
     lastAimEval = placedTorches.evaluateAim(
@@ -2372,6 +2487,10 @@ function renderWorldFrame(dtSim: number): void {
       !sittingStoolId && isWoodItemId(heldForStool),
       elapsed,
     );
+
+    // Physical & procedural fallen log aim (bare-hand pickup with E & freeform cutting with Click)
+    world.collectNearbyChoppableLogs(_playerVec.x, _playerVec.z, 7.0, _chopLogsScratch);
+    lastPhysicalLogAim = physicalLogs.findAimedLog(_playerVec, _aimDir, _chopLogsScratch);
 
     if (sittingStoolId !== null) {
       const msg = 'E / Space / WASD Stand';
@@ -2405,6 +2524,25 @@ function renderWorldFrame(dtSim: number): void {
       }
       campfireHintEl.classList.remove('hidden');
       torchHintEl.classList.add('hidden');
+    } else if (physicalLogs.isCarrying()) {
+      const msg =
+        lastPhysicalLogAim && lastPhysicalLogAim.source === 'carried' && lastPhysicalLogAim.hit.canCut
+          ? 'Click Cut · E Drop Log'
+          : 'E Drop Log';
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
+    } else if (lastPhysicalLogAim && lastPhysicalLogAim.source !== 'carried') {
+      const msg = lastPhysicalLogAim.hit.canCut ? 'E Pick up · Click Cut' : 'E Pick up Log';
+      if (msg !== lastCampfireHintText) {
+        lastCampfireHintText = msg;
+        campfireHintEl.textContent = msg;
+      }
+      campfireHintEl.classList.remove('hidden');
+      torchHintEl.classList.add('hidden');
     } else if (hotbar.state.isCampfireHeld() && lastCampfireAim.placement && !lastCampfireAim.placement.valid) {
       const rKey = lastCampfireAim.placement.reason;
       const msg = rKey ? CAMPFIRE_INVALID_LABELS[rKey] : 'Invalid spot';
@@ -2428,30 +2566,32 @@ function renderWorldFrame(dtSim: number): void {
       torchHintEl.classList.toggle('hidden', lastAimEval.aimedTorchId === null);
     }
 
-    // Choppable target raycast (ALL trees including dwarf pines, fallen logs, stumps, and ground stones)
+    // Choppable target raycast (standing trees, stumps, and ground stones; fallen logs handled above)
     world.collectNearbyChoppableTrees(_playerVec.x, _playerVec.z, 6.0, _chopTreesScratch);
-    world.collectNearbyChoppableLogs(_playerVec.x, _playerVec.z, 7.0, _chopLogsScratch);
     world.collectNearbyChoppableStumps(_playerVec.x, _playerVec.z, 5.5, _chopStumpsScratch);
     world.collectNearbyChoppableStones(_playerVec.x, _playerVec.z, 5.5, _chopStonesScratch);
     lastChopTarget = raycastChoppableTarget(
       _playerVec.x, _playerVec.y, _playerVec.z,
       _aimDir.x, _aimDir.y, _aimDir.z,
       _chopTreesScratch,
-      _chopLogsScratch,
+      [],
       _chopStumpsScratch,
       CHOP_REACH_M,
       _chopStonesScratch,
     );
     chopBar.setReticleHighlight(
-      lastCampfireAim.aimedCampfireId || lastAimEval.aimedTorchId || (lastLogStoolAim.aimedStoolId && lastLogStoolAim.aimedStoolId !== sittingStoolId)
+      lastCampfireAim.aimedCampfireId ||
+        lastAimEval.aimedTorchId ||
+        (lastLogStoolAim.aimedStoolId && lastLogStoolAim.aimedStoolId !== sittingStoolId) ||
+        lastPhysicalLogAim !== null
         ? 'torch'
         : lastChopTarget
           ? 'chop'
           : 'none',
     );
 
-    // Hold-to-chop: swing at aimed campfire, log seat, or chop target at the pace of the equipped tool
-    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId) {
+    // Hold-to-chop: swing at aimed campfire, log seat, or non-log chop target (fallen log cutting is click-only)
+    if (controls.isPrimaryHeld && !lastAimEval.aimedTorchId && !lastPhysicalLogAim) {
       if (lastCampfireAim.aimedCampfireId) {
         const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), 'campfire');
         if (chopTracker.canSwing(elapsed, heldCooldown)) {
@@ -2462,7 +2602,7 @@ function renderWorldFrame(dtSim: number): void {
         if (chopTracker.canSwing(elapsed, heldCooldown)) {
           performLogStoolHit(lastLogStoolAim.aimedStoolId);
         }
-      } else if (lastChopTarget) {
+      } else if (lastChopTarget && lastChopTarget.kind !== 'log') {
         const heldCooldown = getChopCooldownForItem(hotbar.state.getHeldHandItem(), lastChopTarget.kind);
         if (chopTracker.canSwing(elapsed, heldCooldown)) {
           performChopHit();
@@ -2476,11 +2616,20 @@ function renderWorldFrame(dtSim: number): void {
     lastAimEval = _emptyAimEval;
     lastCampfireAim = _emptyCampfireAim;
     lastLogStoolAim = _emptyLogStoolAim;
+    lastPhysicalLogAim = null;
     lastChopTarget = null;
     chopBar.setReticleHighlight('none');
     torchHintEl.classList.add('hidden');
     campfireHintEl.classList.add('hidden');
   }
+  physicalLogs.update(
+    dtSim,
+    camera,
+    _playerVec,
+    sampler,
+    lastPhysicalLogAim,
+    canAim && !lastAimEval.aimedTorchId && !lastCampfireAim.aimedCampfireId && !lastLogStoolAim.aimedStoolId,
+  );
 
   // Advance chopping progress auto-hide & 3D falling trees / dropped logs / auto-pickup
   chopTracker.pruneStale(elapsed);
@@ -2513,6 +2662,10 @@ function renderWorldFrame(dtSim: number): void {
     },
     () => {
       audio.playTreeFall();
+    },
+    (event) => {
+      physicalLogs.spawnFromFallenTree(event, sampler);
+      persistPhysicalLogsState();
     },
   );
 
@@ -3088,6 +3241,7 @@ window.addEventListener('beforeunload', () => {
   placedCampfires.dispose();
   farLights.dispose();
   placedLogStools.dispose();
+  physicalLogs.dispose();
   torch.dispose();
   mainMenu.dispose();
   pauseMenu.dispose();
