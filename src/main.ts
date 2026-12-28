@@ -88,6 +88,7 @@ import { WorldBorder } from './world/worldBorder';
 import { WorldManager } from './world/worldManager';
 import { PlayerControls } from './player/controls';
 import { stepPlayer, type ForestCollisionEnv, type PlayerState } from './player/collision';
+import { FarLightRegistry } from './world/farLightSystem';
 import { CLOUD_CAMERA_FAR_M, resolveCloudCameraNearFar } from './world/sky/cloudSystem';
 import { BiomeTeleportPanel } from './ui/biomeTeleportPanel';
 import { WeatherPanel } from './ui/weatherPanel';
@@ -335,6 +336,7 @@ const placedTorches = new PlacedTorchManager(
   resolvePlacedTorchLightCount(userOptions.graphics.placedTorchLights),
 );
 const placedCampfires = new PlacedCampfireManager(scene);
+const farLights = new FarLightRegistry(scene);
 let prevTorchYaw = 0;
 let prevTorchPitch = 0;
 const _emptyAimEval: AimEvaluation = { aimedTorchId: null, aimedTorchLit: false, placementHit: null };
@@ -1227,6 +1229,7 @@ function unloadActiveWorld(): void {
   lastCampfireHintText = '';
   placedTorches.clear();
   placedCampfires.clear();
+  farLights.clear();
   placedLogStools.clear();
   woodChopping.clear();
   chopTracker.reset();
@@ -2316,14 +2319,14 @@ function renderWorldFrame(dtSim: number): void {
     groundY: groundAtPlayer ?? undefined,
   });
 
-  // Update placed torches (fixed 1/2/4-light pool, distant flame glows, pooled sparks)
-  placedTorches.update(dtSim, elapsed, _playerVec);
+  // Update placed torches (fixed 1/2/4-light pool + far-range ground light radius & beacon)
+  placedTorches.update(dtSim, elapsed, _playerVec, farLights);
 
   // Update placed campfires (fuel burns strictly on dtSim > 0, never while paused)
   let anyCampfireExtinguished = false;
   placedCampfires.update(dtSim, elapsed, _playerVec, () => {
     anyCampfireExtinguished = true;
-  });
+  }, farLights);
   if (anyCampfireExtinguished) {
     audio.playCampfireExtinguish();
     persistCampfireState();
@@ -2767,6 +2770,7 @@ function renderWorldFrame(dtSim: number): void {
   sharedUniforms.uFogColor.value.copy(fog.color);
   sharedUniforms.uFogStart.value = fog.near;
   sharedUniforms.uFogEnd.value = fog.far;
+  farLights.update(_playerVec, nf, camUnderwater);
 
   const useMoonDir = nf > 0.72 && nightLight.moonLightIntensity > 0.004 && wf.celestial.moonDir.y > 0.02;
   if (useMoonDir) {
@@ -3082,6 +3086,7 @@ window.addEventListener('beforeunload', () => {
   woodLib.dispose();
   placedTorches.dispose();
   placedCampfires.dispose();
+  farLights.dispose();
   placedLogStools.dispose();
   torch.dispose();
   mainMenu.dispose();

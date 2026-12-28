@@ -48,6 +48,11 @@ import {
   CAMPFIRE_FLAME_FRAME_COUNT,
 } from './campfireTextures';
 import {
+  CAMPFIRE_FAR_LIGHT_RADIUS_M,
+  FAR_LIGHT_POOL_MAX_DIST_M,
+} from './farLightState';
+import type { FarLightRegistry } from './farLightSystem';
+import {
   updateLightPoolSlots,
   type LightPoolCandidate,
   type LightPoolSlotState,
@@ -251,6 +256,7 @@ export class PlacedCampfireManager {
           alphaTest: 0.45,
           side: THREE.DoubleSide,
           depthWrite: true,
+          fog: false,
         }),
       );
     }
@@ -264,7 +270,7 @@ export class PlacedCampfireManager {
           opacity: GLOW_LEVELS[i],
           blending: THREE.AdditiveBlending,
           depthWrite: false,
-          fog: true,
+          fog: false,
         }),
       );
     }
@@ -782,8 +788,10 @@ export class PlacedCampfireManager {
     elapsed: number,
     camPos: THREE.Vector3,
     onAutoExtinguish?: (id: string) => void,
+    farLights?: FarLightRegistry,
   ): void {
     const safeDt = Math.min(0.1, Math.max(0, dtSim));
+    if (farLights) farLights.clearBySource('campfire');
 
     // Advance subtle smoke wisps
     for (let i = 0; i < this.smokePool.length; i++) {
@@ -906,6 +914,26 @@ export class PlacedCampfireManager {
         }
       }
 
+      // Register with shared far-range light registry so ground light radius & beacon stay visible km away
+      if (farLights && burn > 0.01) {
+        farLights.upsertLight({
+          id: `cf:${r.id}`,
+          source: 'campfire',
+          x: r.x,
+          y: r.y,
+          z: r.z,
+          nx: r.nx,
+          ny: r.ny,
+          nz: r.nz,
+          lightRadiusM: CAMPFIRE_FAR_LIGHT_RADIUS_M,
+          flameHeightM: 0.34,
+          colorHex: 0xef8c38,
+          strength: 1.0,
+          burnFactor: burn,
+          flickerMult: fl.intensityMult,
+        });
+      }
+
       let slot = this.poolCandidatesScratch[candCount];
       if (!slot) {
         slot = { id: r.id, x: entry.firePos.x, y: entry.firePos.y, z: entry.firePos.z, lit: true };
@@ -920,13 +948,13 @@ export class PlacedCampfireManager {
       candCount++;
     }
 
-    // Assign nearest K lit campfires to the fixed light pool (zero allocations)
+    // Assign nearest K lit campfires to the fixed light pool (kept active out to FAR_LIGHT_POOL_MAX_DIST_M)
     updateLightPoolSlots(
       camPos.x, camPos.y, camPos.z,
       this.poolCandidatesScratch,
       this.slotStates,
       safeDt,
-      44,
+      FAR_LIGHT_POOL_MAX_DIST_M,
       4.5,
       candCount,
     );

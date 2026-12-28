@@ -22,6 +22,11 @@ import {
   type TorchSystem,
 } from './torch';
 import {
+  FAR_LIGHT_POOL_MAX_DIST_M,
+  TORCH_FAR_LIGHT_RADIUS_M,
+} from './farLightState';
+import type { FarLightRegistry } from './farLightSystem';
+import {
   castTorchPlacementRay,
   computeTorchPose,
   raycastPlacedTorch,
@@ -169,6 +174,7 @@ export class PlacedTorchManager {
       alphaTest: 0.5,
       side: THREE.DoubleSide,
       depthWrite: true,
+      fog: false,
     });
 
     // Small shared palette of 4 SpriteMaterials (zero per-torch material cloning/disposing)
@@ -182,7 +188,7 @@ export class PlacedTorchManager {
           opacity: GLOW_LEVELS[i],
           blending: THREE.AdditiveBlending,
           depthWrite: false,
-          fog: true,
+          fog: false,
         }),
       );
     }
@@ -577,8 +583,14 @@ export class PlacedTorchManager {
     }
   }
 
-  update(dt: number, elapsed: number, camPos: THREE.Vector3): void {
+  update(
+    dt: number,
+    elapsed: number,
+    camPos: THREE.Vector3,
+    farLights?: FarLightRegistry,
+  ): void {
     const safeDt = Math.min(0.1, Math.max(0, dt));
+    if (farLights) farLights.clearBySource('torch');
 
     // Update animated pixel sparks
     for (let i = 0; i < this.sparks.length; i++) {
@@ -623,6 +635,30 @@ export class PlacedTorchManager {
       const gs = 0.95 + flickA * 0.22;
       entry.glowSprite.scale.set(gs, gs, 1);
 
+      // Register with shared far-range light registry so ground light radius & beacon stay visible km away
+      if (farLights) {
+        const flickMult = 0.88 + flickA * 0.14 + flickB * 0.10;
+        const groundNx = Math.abs(r.ny) > 0.48 ? r.nx : 0;
+        const groundNy = Math.abs(r.ny) > 0.48 ? r.ny : 1;
+        const groundNz = Math.abs(r.ny) > 0.48 ? r.nz : 0;
+        farLights.upsertLight({
+          id: `t:${r.id}`,
+          source: 'torch',
+          x: entry.flamePos.x,
+          y: Math.min(r.y, entry.flamePos.y - 0.55),
+          z: entry.flamePos.z,
+          nx: groundNx,
+          ny: groundNy,
+          nz: groundNz,
+          lightRadiusM: TORCH_FAR_LIGHT_RADIUS_M,
+          flameHeightM: Math.max(0.45, entry.flamePos.y - Math.min(r.y, entry.flamePos.y - 0.55)),
+          colorHex: 0xffb155,
+          strength: 0.78,
+          burnFactor: 1.0,
+          flickerMult: flickMult,
+        });
+      }
+
       let slot = this.poolCandidatesScratch[candCount];
       if (!slot) {
         slot = { id: r.id, x: entry.flamePos.x, y: entry.flamePos.y, z: entry.flamePos.z, lit: true };
@@ -637,13 +673,13 @@ export class PlacedTorchManager {
       candCount++;
     }
 
-    // Assign nearest K lit torches (K = 1, 2, or 4) with smooth fade-in/out (zero allocations)
+    // Assign nearest K lit torches (K = 1, 2, or 4; kept active out to FAR_LIGHT_POOL_MAX_DIST_M)
     updateLightPoolSlots(
       camPos.x, camPos.y, camPos.z,
       this.poolCandidatesScratch,
       this.slotStates,
       safeDt,
-      46,
+      FAR_LIGHT_POOL_MAX_DIST_M,
       5.5,
       candCount,
     );
