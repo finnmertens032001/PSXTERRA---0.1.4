@@ -4335,12 +4335,65 @@ export class VegetationSystem {
     }
   }
 
+  private hideInstanceAtXZ(
+    cellArr: Float32Array,
+    bucket: PooledBucket,
+    tx: number,
+    tz: number,
+    tol = 0.08,
+  ): boolean {
+    let foundInCell = false;
+    for (let m = 0; m + 15 < cellArr.length; m += 16) {
+      if (cellArr[m] === 0 && cellArr[m + 5] === 0 && cellArr[m + 10] === 0) continue;
+      if (Math.abs(cellArr[m + 12] - tx) <= tol && Math.abs(cellArr[m + 14] - tz) <= tol) {
+        cellArr[m] = 0; cellArr[m + 1] = 0; cellArr[m + 2] = 0;
+        cellArr[m + 4] = 0; cellArr[m + 5] = 0; cellArr[m + 6] = 0;
+        cellArr[m + 8] = 0; cellArr[m + 9] = 0; cellArr[m + 10] = 0;
+        foundInCell = true;
+        break;
+      }
+    }
+    if (!foundInCell) return false;
+    const dst = bucket.mesh.instanceMatrix.array as Float32Array;
+    const usedFloats = bucket.used * 16;
+    for (let m = 0; m + 15 < usedFloats; m += 16) {
+      if (dst[m] === 0 && dst[m + 5] === 0 && dst[m + 10] === 0) continue;
+      if (Math.abs(dst[m + 12] - tx) <= tol && Math.abs(dst[m + 14] - tz) <= tol) {
+        dst[m] = 0; dst[m + 1] = 0; dst[m + 2] = 0;
+        dst[m + 4] = 0; dst[m + 5] = 0; dst[m + 6] = 0;
+        dst[m + 8] = 0; dst[m + 9] = 0; dst[m + 10] = 0;
+        bucket.mesh.instanceMatrix.addUpdateRange(m, 16);
+        bucket.mesh.instanceMatrix.needsUpdate = true;
+        break;
+      }
+    }
+    return true;
+  }
+
   removeLogByKey(key: string): boolean {
     if (this.removedLogKeys.has(key)) return false;
     this.removedLogKeys.add(key);
     for (const [cellKey, cell] of this.nearCells.entries()) {
       for (let i = 0; i < cell.choppableLogs.length; i++) {
-        if (cell.choppableLogs[i].key === key) {
+        const log = cell.choppableLogs[i];
+        if (log.key === key) {
+          const cx = (log.ax + log.bx) * 0.5;
+          const cz = (log.az + log.bz) * 0.5;
+          const hid =
+            this.hideInstanceAtXZ(cell.fallenLogs, this.nearFallenLogs, cx, cz) ||
+            this.hideInstanceAtXZ(cell.logsMossy, this.nearLogsMossy, cx, cz) ||
+            this.hideInstanceAtXZ(cell.logsBranch, this.nearLogsBranch, cx, cz);
+          if (hid) {
+            cell.choppableLogs.splice(i, 1);
+            for (let j = 0; j < cell.logsColl.length; j++) {
+              const lc = cell.logsColl[j];
+              if (Math.abs((lc.ax + lc.bx) * 0.5 - cx) <= 0.08 && Math.abs((lc.az + lc.bz) * 0.5 - cz) <= 0.08) {
+                cell.logsColl.splice(j, 1);
+                break;
+              }
+            }
+            return true;
+          }
           const rebuilt = this.buildCachedCell(cell.cellX, cell.cellZ);
           if (rebuilt) this.nearCells.set(cellKey, rebuilt);
           else this.nearCells.delete(cellKey);
@@ -4349,7 +4402,6 @@ export class VegetationSystem {
         }
       }
     }
-    this.packDirty = true;
     return true;
   }
 
@@ -4358,7 +4410,29 @@ export class VegetationSystem {
     this.removedStumpKeys.add(key);
     for (const [cellKey, cell] of this.nearCells.entries()) {
       for (let i = 0; i < cell.choppableStumps.length; i++) {
-        if (cell.choppableStumps[i].key === key) {
+        const st = cell.choppableStumps[i];
+        if (st.key === key) {
+          const hid =
+            this.hideInstanceAtXZ(cell.stumps, this.nearStumps, st.x, st.z) ||
+            this.hideInstanceAtXZ(cell.stumpsSnag, this.nearStumpsSnag, st.x, st.z);
+          if (hid) {
+            cell.choppableStumps.splice(i, 1);
+            for (let j = 0; j < cell.trunksColl.length; j++) {
+              const tc = cell.trunksColl[j];
+              if (Math.abs(tc.x - st.x) <= 0.08 && Math.abs(tc.z - st.z) <= 0.08) {
+                cell.trunksColl.splice(j, 1);
+                break;
+              }
+            }
+            for (let j = 0; j < cell.torchStumps.length; j++) {
+              const ts = cell.torchStumps[j];
+              if (Math.abs(ts.x - st.x) <= 0.08 && Math.abs(ts.z - st.z) <= 0.08) {
+                cell.torchStumps.splice(j, 1);
+                break;
+              }
+            }
+            return true;
+          }
           const rebuilt = this.buildCachedCell(cell.cellX, cell.cellZ);
           if (rebuilt) this.nearCells.set(cellKey, rebuilt);
           else this.nearCells.delete(cellKey);
@@ -4367,7 +4441,6 @@ export class VegetationSystem {
         }
       }
     }
-    this.packDirty = true;
     return true;
   }
 
@@ -4406,7 +4479,23 @@ export class VegetationSystem {
     this.removedStoneKeys.add(key);
     for (const [cellKey, cell] of this.nearCells.entries()) {
       for (let i = 0; i < cell.choppableStones.length; i++) {
-        if (cell.choppableStones[i].key === key) {
+        const rk = cell.choppableStones[i];
+        if (rk.key === key) {
+          const hid =
+            this.hideInstanceAtXZ(cell.stones, this.nearStones, rk.x, rk.z) ||
+            this.hideInstanceAtXZ(cell.snowStones, this.nearSnowStones, rk.x, rk.z) ||
+            this.hideInstanceAtXZ(cell.lichenBoulders, this.nearLichenBoulders, rk.x, rk.z);
+          if (hid) {
+            cell.choppableStones.splice(i, 1);
+            for (let j = 0; j < cell.torchRocks.length; j++) {
+              const tr = cell.torchRocks[j];
+              if (Math.abs(tr.x - rk.x) <= 0.08 && Math.abs(tr.z - rk.z) <= 0.08) {
+                cell.torchRocks.splice(j, 1);
+                break;
+              }
+            }
+            return true;
+          }
           const rebuilt = this.buildCachedCell(cell.cellX, cell.cellZ);
           if (rebuilt) this.nearCells.set(cellKey, rebuilt);
           else this.nearCells.delete(cellKey);
@@ -4415,7 +4504,6 @@ export class VegetationSystem {
         }
       }
     }
-    this.packDirty = true;
     return true;
   }
 

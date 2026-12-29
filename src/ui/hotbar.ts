@@ -289,7 +289,7 @@ export class HotbarUI {
       btn.tabIndex = -1;
       btn.setAttribute('aria-label', `Slot ${i + 1}: Empty`);
       btn.className =
-        'relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border-0 bg-transparent p-0 transition-transform duration-100 focus:outline-none min-[440px]:h-10 min-[440px]:w-10 sm:h-11 sm:w-11';
+        'relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border-0 bg-transparent p-0 focus:outline-none min-[440px]:h-10 min-[440px]:w-10 sm:h-11 sm:w-11';
       btn.style.backgroundSize = '100% 100%';
       btn.style.backgroundRepeat = 'no-repeat';
       btn.style.imageRendering = 'pixelated';
@@ -397,13 +397,12 @@ export class HotbarUI {
   }
 
   syncSlots(flashIndices?: ReadonlyArray<number>): void {
-    let touchedTransform = false;
     if (flashIndices && flashIndices.length > 0) {
       for (let i = 0; i < flashIndices.length; i++) {
         const idx = flashIndices[i];
         if (idx >= 0 && idx < this.flashTimers.length) {
-          this.flashTimers[idx] = 0.2;
-          touchedTransform = true;
+          this.flashTimers[idx] = 0.18;
+          this.updateSlotTransform(idx);
         }
       }
     }
@@ -447,20 +446,26 @@ export class HotbarUI {
       }
       this.lastRenderedCount[i] = cnt;
     }
+  }
 
-    if (touchedTransform) this.updateSlotTransforms();
+  private updateSlotTransform(i: number): void {
+    const el = this.slotEls[i];
+    if (!el) return;
+    const active = i === this.state.selectedIndex;
+    const t = this.flashTimers[i];
+    const pop = t > 0 ? 1 + (t / 0.18) * 0.14 : 1;
+    const baseScale = active ? 1.06 : 1;
+    const scale = baseScale * pop;
+    el.style.transform = active
+      ? `translateY(1px) scale(${scale.toFixed(3)})`
+      : pop > 1.001
+        ? `scale(${scale.toFixed(3)})`
+        : 'none';
   }
 
   private updateSlotTransforms(): void {
-    const sel = this.state.selectedIndex;
     for (let i = 0; i < this.slotEls.length; i++) {
-      const el = this.slotEls[i];
-      const active = i === sel;
-      const pop = this.flashTimers[i] > 0 ? 1 + (this.flashTimers[i] / 0.2) * 0.14 : 1;
-      const baseScale = active ? 1.06 : 1;
-      const scale = baseScale * pop;
-      el.style.transform = active ? `translateY(1px) scale(${scale.toFixed(3)})` : pop > 1.001 ? `scale(${scale.toFixed(3)})` : 'none';
-      el.style.filter = this.flashTimers[i] > 0 ? 'brightness(1.32)' : 'none';
+      this.updateSlotTransform(i);
     }
   }
 
@@ -471,14 +476,12 @@ export class HotbarUI {
         this.labelEl.style.opacity = '0';
       }
     }
-    let anyFlash = false;
     for (let i = 0; i < this.flashTimers.length; i++) {
       if (this.flashTimers[i] > 0) {
         this.flashTimers[i] = Math.max(0, this.flashTimers[i] - dt);
-        anyFlash = true;
+        this.updateSlotTransform(i);
       }
     }
-    if (anyFlash) this.updateSlotTransforms();
   }
 
   private syncVisuals(flashLabel: boolean): void {

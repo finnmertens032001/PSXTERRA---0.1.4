@@ -18,6 +18,7 @@ import {
   computeSegmentWoodYield,
   createPhysicalLogFromProcedural,
   deriveLogDimensionsFromTree,
+  fillPhysicalLogFromProcedural,
   isCollectibleLogSegment,
   PHYSICAL_LOG_CARRY_DIST_M,
   PHYSICAL_LOG_MAX_COUNT,
@@ -37,14 +38,17 @@ import {
   clampLogAboveTerrain,
   computeLogCarryResponsiveness,
   createPhysicalLogBody,
+  getLogWorldEndpoints,
   projectPointOntoDropSurface,
   resolveLogLogCollision,
   resolveLogTreeCollision,
+  SpatialHashGrid,
   stepPhysicalLogBody,
   wakeLogBody,
   type DropLogSurface,
   type PhysicalLogBody,
   type PhysicsCylinderObstacle,
+  type PhysicsDebugContact,
 } from './physicsState';
 import type { TorchLogCollider } from './torchPlacement';
 import type { FallenTreeTrunkEvent } from './woodChopping';
@@ -59,7 +63,7 @@ interface PhysicalLogEntry {
 }
 
 const LOG_PHYSICS_SUBSTEPS = 3;
-const LOG_SOLVER_ITERS = 8;
+const LOG_SOLVER_ITERS = 6;
 const DROP_SHADOW_STATIONS = 6;
 const CARRY_DIST_OFFSET_MIN = -1.25;
 const CARRY_DIST_OFFSET_MAX = 2.8;
@@ -166,9 +170,43 @@ export class PhysicalLogManager {
   // Scratch saved log used when raycasting procedural forest logs before promotion
   private tempProcLog: SavedPhysicalLog | null = null;
   private readonly bodyListScratch: PhysicalLogBody[] = [];
+  private readonly dynBodiesScratch: PhysicalLogBody[] = [];
+  private readonly dropLogPool: DropLogSurface[] = [];
+  private readonly logGrid = new SpatialHashGrid(4.0, 512);
+  private readonly treeGrid = new SpatialHashGrid(4.0, 512);
+  private readonly queryScratch: number[] = [];
+  private readonly treeQueryScratch: number[] = [];
+  private readonly logPairsScratch: number[] = [];
+  private readonly treePairsScratch: number[] = [];
+  private lastShadowX = NaN;
+  private lastShadowY = NaN;
+  private lastShadowZ = NaN;
+  private lastShadowYaw = NaN;
+  private lastShadowLogCount = -1;
+  private lastShadowRefreshMs = 0;
   private lastCarryPlayerX = 0;
   private lastCarryPlayerZ = 0;
   private playerVelInit = false;
+
+  // Lightweight physics telemetry (read-only via getPhysicsStats(); never shown in gameplay UI)
+  private readonly stats = {
+    totalLogs: 0,
+    awakeLogs: 0,
+    candidatePairs: 0,
+    contactsResolved: 0,
+    lastUpdateMs: 0,
+  };
+
+  // Optional dev-only debug overlay (STRICTLY disabled by default in normal gameplay)
+  private debugEnabled = false;
+  private debugGroup: THREE.Group | null = null;
+  private debugAxesMesh: THREE.LineSegments | null = null;
+  private debugContactsMesh: THREE.LineSegments | null = null;
+  private debugAxesPos: Float32Array | null = null;
+  private debugAxesCol: Float32Array | null = null;
+  private debugContactsPos: Float32Array | null = null;
+  private debugContactsCol: Float32Array | null = null;
+  private readonly debugContactsScratch: PhysicsDebugContact[] = [];
 
   constructor(scene: THREE.Scene, woodLib: WoodTextureLibrary) {
     this.woodLib = woodLib;
@@ -271,9 +309,69 @@ export class PhysicalLogManager {
     return this.entries.size;
   }
 
+  /** Returns true when at least one non-carried physical log is awake and simulating. */
+  hasAwakeLogs(): boolean {
+    for (const [id, entry] of this.entries) {
+      if (id === this.carriedId) continue;
+      if (!entry.body.sleeping) return true;
+    }
+    return false;
+  }
+
   getLogMassKg(id: string): number | null {
     const entry = this.entries.get(id);
     return entry ? entry.body.massKg : null;
+  }
+
+  /** Returns lightweight solver stats from the most recent physics update. */
+  getPhysicsStats(): Readonly<{
+    totalLogs: number;
+    awakeLogs: number;
+    candidatePairs: number;
+    contactsResolved: number;
+    lastUpdateMs: number;
+  }> {
+    return this.stats;
+  }
+
+  /** Toggles the development-only wireframe collision overlay (disabled by default in gameplay). */
+  setDebugOverlayEnabled(enabled: boolean): void {
+    this.debugEnabled = enabled;
+    if (!enabled) {
+      if (this.debugGroup) this.debugGroup.visible = false;
+      this.debugContactsScratch.length = 0;
+      return;
+    }
+    if (!this.debugGroup) {
+      const grp = new THREE.Group();
+      grp.name = 'physical-logs-debug';
+      grp.renderOrder = 20;
+
+      const maxAxisVerts = 8192;
+      const axisGeo = new THREE.BufferGeometry();
+      this.debugAxesPos = new Float32Array(maxAxisVerts * 3);
+      this.debugAxesCol = new Float32Array(maxAxisVerts * 3);
+      axisGeo.setAttribute('position', new THREE.BufferAttribute(this.debugAxesPos, 3));
+      axisGeo.setAttribute('color', new THREE.BufferAttribute(this.debugAxesCol, 3));
+      const axisMat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true, opacity: 0.9 });
+      this.debugAxesMesh = new THREE.LineSegments(axisGeo, axisMat);
+      this.debugAxesMesh.frustumCulled = false;
+
+      const maxContactVerts = 2048;
+      const contactGeo = new THREE.BufferGeometry();
+      this.debugContactsPos = new Float32Array(maxContactVerts * 3);
+      this.debugContactsCol = new Float32Array(maxContactVerts * 3);
+      contactGeo.setAttribute('position', new THREE.BufferAttribute(this.debugContactsPos, 3));
+      contactGeo.setAttribute('color', new THREE.BufferAttribute(this.debugContactsCol, 3));
+      const contactMat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true, opacity: 0.95 });
+      this.debugContactsMesh = new THREE.LineSegments(contactGeo, contactMat);
+      this.debugContactsMesh.frustumCulled = false;
+
+      grp.add(this.debugAxesMesh, this.debugContactsMesh);
+      this.group.add(grp);
+      this.debugGroup = grp;
+    }
+    this.debugGroup.visible = true;
   }
 
   /** Returns active ground (non-carried) dynamic physical log bodies for cross-system item collision. */
@@ -365,6 +463,14 @@ export class PhysicalLogManager {
     this.dropShadowGeo.dispose();
     this.dropShadowTex.dispose();
     this.dropShadowMat.dispose();
+    if (this.debugAxesMesh) {
+      this.debugAxesMesh.geometry.dispose();
+      (this.debugAxesMesh.material as THREE.Material).dispose();
+    }
+    if (this.debugContactsMesh) {
+      this.debugContactsMesh.geometry.dispose();
+      (this.debugContactsMesh.material as THREE.Material).dispose();
+    }
     this.group.parent?.remove(this.group);
   }
 
@@ -638,21 +744,38 @@ export class PhysicalLogManager {
       if (dSq > maxCheckR * maxCheckR) continue;
 
       const seed = Math.abs(Math.sin(proc.ax * 12.9898 + proc.az * 78.233) * 43758.5453) % 1;
-      const temp = createPhysicalLogFromProcedural(
-        '__probe__',
-        proc.ax,
-        proc.ay,
-        proc.az,
-        proc.bx,
-        proc.by,
-        proc.bz,
-        proc.radius,
-        proc.lengthM,
-        proc.woodItem ?? 'wood_oak',
-        (proc.species ?? SPECIES_BROADLEAF) as ForestSpeciesCode,
-        seed,
-      );
-      this.tempProcLog = temp;
+      if (!this.tempProcLog) {
+        this.tempProcLog = createPhysicalLogFromProcedural(
+          '__probe__',
+          proc.ax,
+          proc.ay,
+          proc.az,
+          proc.bx,
+          proc.by,
+          proc.bz,
+          proc.radius,
+          proc.lengthM,
+          proc.woodItem ?? 'wood_oak',
+          (proc.species ?? SPECIES_BROADLEAF) as ForestSpeciesCode,
+          seed,
+        );
+      } else {
+        fillPhysicalLogFromProcedural(
+          this.tempProcLog,
+          '__probe__',
+          proc.ax,
+          proc.ay,
+          proc.az,
+          proc.bx,
+          proc.by,
+          proc.bz,
+          proc.radius,
+          proc.lengthM,
+          proc.woodItem ?? 'wood_oak',
+          (proc.species ?? SPECIES_BROADLEAF) as ForestSpeciesCode,
+          seed,
+        );
+      }
       const hit = raycastPhysicalLog(
         rayOrigin.x,
         rayOrigin.y,
@@ -864,7 +987,7 @@ export class PhysicalLogManager {
       const dx = entry.data.x - px;
       const dz = entry.data.z - pz;
       if (dx * dx + dz * dz > rSq) continue;
-      const ep = segmentEndpointsWorld(entry.data);
+      const ep = getLogWorldEndpoints(entry.body);
       out.push({
         ax: ep.ax,
         ay: ep.ay,
@@ -894,76 +1017,230 @@ export class PhysicalLogManager {
     waterSurfaceAt?: (wx: number, wz: number) => number | null,
     extraDropObstacles?: ReadonlyArray<PhysicsCylinderObstacle>,
     extraDropLogs?: ReadonlyArray<ChoppableLogCollider>,
+    playerFeetY?: number,
+    playerMoveVx?: number,
+    playerMoveVz?: number,
   ): void {
     const step = Math.min(0.05, Math.max(0, dt));
     const heightAt = (wx: number, wz: number) => sampler.heightAt(wx, wz);
 
-    // Track player horizontal velocity for gentle mass-weighted nudging of ground logs
-    let playerVx = 0;
-    let playerVz = 0;
-    if (this.playerVelInit && step > 1e-4) {
-      playerVx = (playerPos.x - this.lastCarryPlayerX) / step;
-      playerVz = (playerPos.z - this.lastCarryPlayerZ) / step;
-      if (Math.hypot(playerVx, playerVz) > 18) {
-        playerVx = 0;
-        playerVz = 0;
+    // Derive fallback player horizontal velocity only when explicit intended velocity is not provided
+    let playerVx = playerMoveVx ?? 0;
+    let playerVz = playerMoveVz ?? 0;
+    if (playerMoveVx === undefined || playerMoveVz === undefined) {
+      if (this.playerVelInit && step > 1e-4) {
+        playerVx = (playerPos.x - this.lastCarryPlayerX) / step;
+        playerVz = (playerPos.z - this.lastCarryPlayerZ) / step;
+        if (Math.hypot(playerVx, playerVz) > 18) {
+          playerVx = 0;
+          playerVz = 0;
+        }
       }
     }
     this.lastCarryPlayerX = playerPos.x;
     this.lastCarryPlayerZ = playerPos.z;
     this.playerVelInit = true;
 
-    // 1) Multi-substep real rigid-body physics for all ground logs
-    const dynBodies: PhysicalLogBody[] = [];
+    const effFeetY = playerFeetY !== undefined ? playerFeetY : playerPos.y - 1.7;
+
+    // 1) Collect ground (non-carried) bodies into a reusable scratch array (zero per-frame allocations)
+    const dynBodies = this.dynBodiesScratch;
+    dynBodies.length = 0;
+    let anyAwake = false;
     for (const [id, entry] of this.entries) {
       if (id === this.carriedId) continue;
       dynBodies.push(entry.body);
+      if (!entry.body.sleeping) anyAwake = true;
     }
 
+    let candidatePairs = 0;
+    let contactsResolved = 0;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    const debugList = this.debugEnabled ? this.debugContactsScratch : undefined;
+    if (debugList) debugList.length = 0;
+
     if (dynBodies.length > 0 && step > 0) {
-      // Allow player walking into logs to gently push light logs (heavy trunks barely budge)
-      if (Math.hypot(playerVx, playerVz) > 0.25) {
+      // Allow player walking into ground logs to physically push/roll them (uses exact feetY & intended velocity!)
+      if (Math.hypot(playerVx, playerVz) > 0.12) {
         for (let i = 0; i < dynBodies.length; i++) {
           const b = dynBodies[i];
-          const dSq = (b.data.x - playerPos.x) ** 2 + (b.data.z - playerPos.z) ** 2;
-          if (dSq > 36) continue;
-          applyPlayerPushToLog(b, playerPos.x, playerPos.y, playerPos.z, playerVx, playerVz);
+          const maxReach = b.segLen * 0.55 + b.avgRadius + 1.2;
+          const dx = b.data.x - playerPos.x;
+          const dz = b.data.z - playerPos.z;
+          if (dx * dx + dz * dz > maxReach * maxReach) continue;
+          if (applyPlayerPushToLog(b, playerPos.x, effFeetY, playerPos.z, playerVx, playerVz, 0.42, step)) {
+            anyAwake = true;
+          }
         }
       }
 
-      const subDt = step / LOG_PHYSICS_SUBSTEPS;
-      for (let sub = 0; sub < LOG_PHYSICS_SUBSTEPS; sub++) {
-        for (let i = 0; i < dynBodies.length; i++) {
-          stepPhysicalLogBody(dynBodies[i], subDt, heightAt, waterSurfaceAt);
+      // Skip the entire multi-substep solver when every ground log is peacefully asleep!
+      if (anyAwake) {
+        const useTreeGrid = treeObstacles !== undefined && treeObstacles.length > 10;
+        if (useTreeGrid && treeObstacles) {
+          this.treeGrid.clear();
+          for (let t = 0; t < treeObstacles.length; t++) {
+            const tr = treeObstacles[t];
+            this.treeGrid.insert(t, tr.x, tr.z, tr.radius + 0.15);
+          }
         }
 
-        // Damped Gauss-Seidel solver iterations + floor re-clamp prevent clipping, jumping, and underground shoving
-        for (let iter = 0; iter < LOG_SOLVER_ITERS; iter++) {
+        const subDt = step / LOG_PHYSICS_SUBSTEPS;
+        const logGrid = this.logGrid;
+        const queryScratch = this.queryScratch;
+        const treeQueryScratch = this.treeQueryScratch;
+        const logPairs = this.logPairsScratch;
+        const treePairs = this.treePairsScratch;
+
+        for (let sub = 0; sub < LOG_PHYSICS_SUBSTEPS; sub++) {
           for (let i = 0; i < dynBodies.length; i++) {
-            for (let j = i + 1; j < dynBodies.length; j++) {
-              resolveLogLogCollision(dynBodies[i], dynBodies[j]);
+            stepPhysicalLogBody(dynBodies[i], subDt, heightAt, waterSurfaceAt);
+          }
+
+          // Rebuild broadphase hash & collect close candidate pairs ONCE per substep (O(N), zero allocations)
+          logGrid.clear();
+          let substepAwake = false;
+          for (let i = 0; i < dynBodies.length; i++) {
+            const b = dynBodies[i];
+            if (!b.sleeping) substepAwake = true;
+            logGrid.insert(i, b.data.x, b.data.z, b.segLen * 0.55 + b.avgRadius + 0.12);
+          }
+          if (!substepAwake) break;
+
+          logPairs.length = 0;
+          for (let i = 0; i < dynBodies.length; i++) {
+            const bi = dynBodies[i];
+            if (bi.sleeping) continue;
+            const epI = getLogWorldEndpoints(bi);
+            const rMaxI = Math.max(epI.radiusA, epI.radiusB, bi._epRadiusM);
+            const iMinX = Math.min(epI.ax, epI.bx, bi._epMidX) - rMaxI - 0.16;
+            const iMaxX = Math.max(epI.ax, epI.bx, bi._epMidX) + rMaxI + 0.16;
+            const iMinY = Math.min(epI.ay, epI.by, bi._epMidY) - rMaxI - 0.16;
+            const iMaxY = Math.max(epI.ay, epI.by, bi._epMidY) + rMaxI + 0.16;
+            const iMinZ = Math.min(epI.az, epI.bz, bi._epMidZ) - rMaxI - 0.16;
+            const iMaxZ = Math.max(epI.az, epI.bz, bi._epMidZ) + rMaxI + 0.16;
+            const rI = bi.segLen * 0.55 + bi.avgRadius + 0.12;
+            logGrid.query(bi.data.x, bi.data.z, rI, queryScratch);
+            for (let k = 0; k < queryScratch.length; k++) {
+              const j = queryScratch[k];
+              if (j === i) continue;
+              const bj = dynBodies[j];
+              if (!bj.sleeping && j < i) continue;
+              const epJ = getLogWorldEndpoints(bj);
+              const rMaxJ = Math.max(epJ.radiusA, epJ.radiusB, bj._epRadiusM);
+              if (
+                iMaxX < Math.min(epJ.ax, epJ.bx, bj._epMidX) - rMaxJ ||
+                iMinX > Math.max(epJ.ax, epJ.bx, bj._epMidX) + rMaxJ ||
+                iMaxY < Math.min(epJ.ay, epJ.by, bj._epMidY) - rMaxJ ||
+                iMinY > Math.max(epJ.ay, epJ.by, bj._epMidY) + rMaxJ ||
+                iMaxZ < Math.min(epJ.az, epJ.bz, bj._epMidZ) - rMaxJ ||
+                iMinZ > Math.max(epJ.az, epJ.bz, bj._epMidZ) + rMaxJ
+              ) {
+                continue;
+              }
+              logPairs.push(i, j);
             }
           }
+
+          treePairs.length = 0;
           if (treeObstacles && treeObstacles.length > 0) {
             for (let i = 0; i < dynBodies.length; i++) {
-              if (dynBodies[i].sleeping) continue;
-              for (let t = 0; t < treeObstacles.length; t++) {
-                resolveLogTreeCollision(dynBodies[i], treeObstacles[t]);
+              const bi = dynBodies[i];
+              if (bi.sleeping) continue;
+              const rI = bi.segLen * 0.55 + bi.avgRadius + 0.15;
+              if (useTreeGrid) {
+                this.treeGrid.query(bi.data.x, bi.data.z, rI, treeQueryScratch);
+                for (let k = 0; k < treeQueryScratch.length; k++) {
+                  const tIdx = treeQueryScratch[k];
+                  const tr = treeObstacles[tIdx];
+                  const reach = rI + tr.radius;
+                  const dx = bi.data.x - tr.x;
+                  const dz = bi.data.z - tr.z;
+                  if (dx * dx + dz * dz <= reach * reach) {
+                    treePairs.push(i, tIdx);
+                  }
+                }
+              } else {
+                for (let t = 0; t < treeObstacles.length; t++) {
+                  const tr = treeObstacles[t];
+                  const reach = rI + tr.radius;
+                  const dx = bi.data.x - tr.x;
+                  const dz = bi.data.z - tr.z;
+                  if (dx * dx + dz * dz <= reach * reach) {
+                    treePairs.push(i, t);
+                  }
+                }
               }
             }
           }
+
+          // Gauss-Seidel solver iterations over the pre-filtered active pair lists
+          const emitDebug = debugList && sub === LOG_PHYSICS_SUBSTEPS - 1;
+          for (let iter = 0; iter < LOG_SOLVER_ITERS; iter++) {
+            const passDebug = emitDebug && iter === 0 ? debugList : undefined;
+            for (let p = 0; p < logPairs.length; p += 2) {
+              const bi = dynBodies[logPairs[p]];
+              const bj = dynBodies[logPairs[p + 1]];
+              candidatePairs++;
+              if (resolveLogLogCollision(bi, bj, 0.18, 0.60, passDebug)) {
+                contactsResolved++;
+              }
+            }
+
+            if (treeObstacles && treePairs.length > 0) {
+              for (let p = 0; p < treePairs.length; p += 2) {
+                resolveLogTreeCollision(dynBodies[treePairs[p]], treeObstacles[treePairs[p + 1]]);
+              }
+            }
+          }
+
+          // Clamp above terrain once per substep after solver convergence (6× fewer terrain queries!)
           for (let i = 0; i < dynBodies.length; i++) {
-            clampLogAboveTerrain(dynBodies[i], heightAt);
+            if (!dynBodies[i].sleeping) {
+              clampLogAboveTerrain(dynBodies[i], heightAt);
+            }
           }
         }
       }
 
-      // Sync solved rigid-body poses to meshes
+      // Sync ONLY logs whose pose actually changed since the last frame
       for (const [id, entry] of this.entries) {
         if (id === this.carriedId) continue;
-        entry.mesh.position.set(entry.data.x, entry.data.y, entry.data.z);
-        entry.mesh.rotation.set(entry.data.pitch, entry.data.yaw, entry.data.roll, 'YXZ');
+        const b = entry.body;
+        const d = entry.data;
+        if (
+          b._syncX !== d.x ||
+          b._syncY !== d.y ||
+          b._syncZ !== d.z ||
+          b._syncPitch !== d.pitch ||
+          b._syncYaw !== d.yaw ||
+          b._syncRoll !== d.roll
+        ) {
+          entry.mesh.position.set(d.x, d.y, d.z);
+          entry.mesh.rotation.set(d.pitch, d.yaw, d.roll, 'YXZ');
+          b._syncX = d.x;
+          b._syncY = d.y;
+          b._syncZ = d.z;
+          b._syncPitch = d.pitch;
+          b._syncYaw = d.yaw;
+          b._syncRoll = d.roll;
+        }
       }
+    }
+
+    const t1 = typeof performance !== 'undefined' ? performance.now() : 0;
+    let awakeCount = 0;
+    for (let i = 0; i < dynBodies.length; i++) {
+      if (!dynBodies[i].sleeping) awakeCount++;
+    }
+    this.stats.totalLogs = dynBodies.length;
+    this.stats.awakeLogs = awakeCount;
+    this.stats.candidatePairs = candidatePairs;
+    this.stats.contactsResolved = contactsResolved;
+    this.stats.lastUpdateMs = t1 - t0;
+
+    if (this.debugEnabled) {
+      this.updateDebugOverlay(dynBodies);
     }
 
     // 2) Update carried log pose smoothly in front of camera (adjustable distance + universal drop shadow!)
@@ -1004,12 +1281,13 @@ export class PhysicalLogManager {
         const bobY = Math.sin(this.carryBobPhase) * 0.022 * bobScale;
         const bobX = Math.cos(this.carryBobPhase * 0.5) * 0.016 * bobScale;
 
-        const targetX = _camPos.x + _camFwdFlat.x * carryDist + _camRight.x * bobX;
-        const targetZ = _camPos.z + _camFwdFlat.z * carryDist + _camRight.z * bobX;
+        // Always center the carried log directly along the full 3D camera aim ray (including pitch)
+        // so players can lift or lower logs freely to place/stack them at any height.
+        const targetX = _camPos.x + _camFwd.x * carryDist + _camRight.x * bobX;
+        const targetZ = _camPos.z + _camFwd.z * carryDist + _camRight.z * bobX;
         const groundY = sampler.heightAt(targetX, targetZ) ?? playerPos.y;
-        const weightDroop = (1 - carryResp) * 0.14;
-        const desiredY = _camPos.y - 0.36 - Math.min(0.14, avgR * 0.25) - weightDroop + bobY;
-        const targetY = Math.max(groundY + avgR + 0.16, desiredY);
+        const rawTargetY = _camPos.y + _camFwd.y * carryDist + bobY;
+        const targetY = Math.max(groundY + avgR + 0.06, rawTargetY);
 
         // Hold log horizontally across the front of the player (+ optional R-key rotation offset)
         const targetYaw = Math.atan2(_camFwdFlat.x, _camFwdFlat.z) + Math.PI * 0.5 + this.carryYawOffset;
@@ -1048,127 +1326,155 @@ export class PhysicalLogManager {
         _euler.set(this.carriedPitch, this.carriedYaw, this.carriedRoll, 'YXZ');
         carried.mesh.quaternion.setFromEuler(_euler);
 
-        // Project universal drop shadow ribbon directly underneath onto ANY surface (ground, logs, stools, rocks, campfires, water)
-        this.dropLogSurfacesScratch.length = 0;
-        for (let i = 0; i < dynBodies.length; i++) {
-          const ep = segmentEndpointsWorld(dynBodies[i].data);
-          this.dropLogSurfacesScratch.push({
-            ax: ep.ax,
-            ay: ep.ay,
-            az: ep.az,
-            bx: ep.bx,
-            by: ep.by,
-            bz: ep.bz,
-            radius: ep.avgRadius,
-          });
-        }
-        if (extraDropLogs) {
-          for (let i = 0; i < extraDropLogs.length; i++) {
-            const pl = extraDropLogs[i];
-            this.dropLogSurfacesScratch.push({
-              ax: pl.ax,
-              ay: pl.ay,
-              az: pl.az,
-              bx: pl.bx,
-              by: pl.by,
-              bz: pl.bz,
-              radius: pl.radius,
-            });
-          }
-        }
-        this.dropObstaclesScratch.length = 0;
-        if (treeObstacles) {
-          for (let i = 0; i < treeObstacles.length; i++) {
-            this.dropObstaclesScratch.push(treeObstacles[i]);
-          }
-        }
-        if (extraDropObstacles) {
-          for (let i = 0; i < extraDropObstacles.length; i++) {
-            this.dropObstaclesScratch.push(extraDropObstacles[i]);
-          }
-        }
+        // Project universal drop shadow ribbon only when pose moved past epsilon or periodically while awake logs shift underneath
+        const shadowMoved =
+          !this.dropShadowMesh.visible ||
+          this.lastShadowLogCount !== dynBodies.length ||
+          Math.abs(carried.data.x - this.lastShadowX) > 0.015 ||
+          Math.abs(carried.data.y - this.lastShadowY) > 0.025 ||
+          Math.abs(carried.data.z - this.lastShadowZ) > 0.015 ||
+          Math.abs(carried.data.yaw - this.lastShadowYaw) > 0.02 ||
+          (anyAwake && t1 - this.lastShadowRefreshMs > 120);
+        if (shadowMoved) {
+          this.lastShadowX = carried.data.x;
+          this.lastShadowY = carried.data.y;
+          this.lastShadowZ = carried.data.z;
+          this.lastShadowYaw = carried.data.yaw;
+          this.lastShadowLogCount = dynBodies.length;
+          this.lastShadowRefreshMs = t1;
 
-        const epCarried = segmentEndpointsWorld(carried.data);
-        const axXZ = Math.hypot(epCarried.dirX, epCarried.dirZ) || 1;
-        const sideX = epCarried.dirZ / axXZ;
-        const sideZ = -epCarried.dirX / axXZ;
-        const posAttr = this.dropShadowGeo.attributes.position as THREE.BufferAttribute;
-        let totalDrop = 0;
-        let waterHits = 0;
+          this.dropLogSurfacesScratch.length = 0;
+          let poolIdx = 0;
+          const pushDropSurf = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, radius: number) => {
+            let obj = this.dropLogPool[poolIdx];
+            if (!obj) {
+              obj = { ax, ay, az, bx, by, bz, radius };
+              this.dropLogPool.push(obj);
+            } else {
+              obj.ax = ax;
+              obj.ay = ay;
+              obj.az = az;
+              obj.bx = bx;
+              obj.by = by;
+              obj.bz = bz;
+              obj.radius = radius;
+            }
+            poolIdx++;
+            this.dropLogSurfacesScratch.push(obj);
+          };
+          const dropRangeSq = 12 * 12;
+          for (let i = 0; i < dynBodies.length; i++) {
+            const b = dynBodies[i];
+            const dx = b.data.x - carried.data.x;
+            const dz = b.data.z - carried.data.z;
+            if (dx * dx + dz * dz > dropRangeSq) continue;
+            const ep = getLogWorldEndpoints(b);
+            pushDropSurf(ep.ax, ep.ay, ep.az, ep.bx, ep.by, ep.bz, ep.avgRadius);
+          }
+          if (extraDropLogs) {
+            for (let i = 0; i < extraDropLogs.length; i++) {
+              const pl = extraDropLogs[i];
+              const mx = (pl.ax + pl.bx) * 0.5 - carried.data.x;
+              const mz = (pl.az + pl.bz) * 0.5 - carried.data.z;
+              if (mx * mx + mz * mz > dropRangeSq) continue;
+              pushDropSurf(pl.ax, pl.ay, pl.az, pl.bx, pl.by, pl.bz, pl.radius);
+            }
+          }
+          this.dropObstaclesScratch.length = 0;
+          if (treeObstacles) {
+            for (let i = 0; i < treeObstacles.length; i++) {
+              this.dropObstaclesScratch.push(treeObstacles[i]);
+            }
+          }
+          if (extraDropObstacles) {
+            for (let i = 0; i < extraDropObstacles.length; i++) {
+              this.dropObstaclesScratch.push(extraDropObstacles[i]);
+            }
+          }
 
-        for (let i = 0; i < DROP_SHADOW_STATIONS; i++) {
-          const t = i / (DROP_SHADOW_STATIONS - 1);
-          const u = carried.data.u0 + (carried.data.u1 - carried.data.u0) * t;
-          const sp = sampleTrunkSpine(carried.data, u);
-          const rel = rotateLocalYXZ(sp.x, sp.y, sp.z, carried.data.pitch, carried.data.yaw, carried.data.roll);
-          const cx = carried.data.x + rel.x;
-          const cy = carried.data.y + rel.y;
-          const cz = carried.data.z + rel.z;
-          const halfW = sp.radius * 1.18;
+          const epCarried = segmentEndpointsWorld(carried.data);
+          const axXZ = Math.hypot(epCarried.dirX, epCarried.dirZ) || 1;
+          const sideX = epCarried.dirZ / axXZ;
+          const sideZ = -epCarried.dirX / axXZ;
+          const posAttr = this.dropShadowGeo.attributes.position as THREE.BufferAttribute;
+          let totalDrop = 0;
+          let waterHits = 0;
 
-          const maxSurfaceY = cy - sp.radius * 0.25;
-          const hL = projectPointOntoDropSurface(
-            cx - sideX * halfW,
-            cz - sideZ * halfW,
-            maxSurfaceY,
+          for (let i = 0; i < DROP_SHADOW_STATIONS; i++) {
+            const t = i / (DROP_SHADOW_STATIONS - 1);
+            const u = carried.data.u0 + (carried.data.u1 - carried.data.u0) * t;
+            const sp = sampleTrunkSpine(carried.data, u);
+            const rel = rotateLocalYXZ(sp.x, sp.y, sp.z, carried.data.pitch, carried.data.yaw, carried.data.roll);
+            const cx = carried.data.x + rel.x;
+            const cy = carried.data.y + rel.y;
+            const cz = carried.data.z + rel.z;
+            const halfW = sp.radius * 1.18;
+
+            const maxSurfaceY = cy - sp.radius * 0.25;
+            const hL = projectPointOntoDropSurface(
+              cx - sideX * halfW,
+              cz - sideZ * halfW,
+              maxSurfaceY,
+              heightAt,
+              waterSurfaceAt,
+              this.dropObstaclesScratch,
+              this.dropLogSurfacesScratch,
+            );
+            const hC = projectPointOntoDropSurface(
+              cx,
+              cz,
+              maxSurfaceY,
+              heightAt,
+              waterSurfaceAt,
+              this.dropObstaclesScratch,
+              this.dropLogSurfacesScratch,
+            );
+            const hR = projectPointOntoDropSurface(
+              cx + sideX * halfW,
+              cz + sideZ * halfW,
+              maxSurfaceY,
+              heightAt,
+              waterSurfaceAt,
+              this.dropObstaclesScratch,
+              this.dropLogSurfacesScratch,
+            );
+
+            const lift = 0.032;
+            const yL = Math.max(hL.y, hC.y - 0.14) + lift;
+            const yR = Math.max(hR.y, hC.y - 0.14) + lift;
+            const baseIdx = i * 2;
+            posAttr.setXYZ(baseIdx, cx - sideX * halfW, yL, cz - sideZ * halfW);
+            posAttr.setXYZ(baseIdx + 1, cx + sideX * halfW, yR, cz + sideZ * halfW);
+
+            totalDrop += Math.max(0, cy - sp.radius - hC.y);
+            if (hC.isWater) waterHits++;
+          }
+
+          posAttr.needsUpdate = true;
+          this.dropShadowGeo.computeBoundingSphere();
+          // Track whether the carried log sits above another log/stool/obstacle for zero-toss vertical stacking
+          const centerGroundY = sampler.heightAt(carried.data.x, carried.data.z) ?? -1e6;
+          const midDropHit = projectPointOntoDropSurface(
+            carried.data.x,
+            carried.data.z,
+            carried.data.y - epCarried.avgRadius * 0.2,
             heightAt,
             waterSurfaceAt,
             this.dropObstaclesScratch,
             this.dropLogSurfacesScratch,
           );
-          const hC = projectPointOntoDropSurface(
-            cx,
-            cz,
-            maxSurfaceY,
-            heightAt,
-            waterSurfaceAt,
-            this.dropObstaclesScratch,
-            this.dropLogSurfacesScratch,
-          );
-          const hR = projectPointOntoDropSurface(
-            cx + sideX * halfW,
-            cz + sideZ * halfW,
-            maxSurfaceY,
-            heightAt,
-            waterSurfaceAt,
-            this.dropObstaclesScratch,
-            this.dropLogSurfacesScratch,
-          );
-
-          const lift = 0.032;
-          const yL = Math.max(hL.y, hC.y - 0.14) + lift;
-          const yR = Math.max(hR.y, hC.y - 0.14) + lift;
-          const baseIdx = i * 2;
-          posAttr.setXYZ(baseIdx, cx - sideX * halfW, yL, cz - sideZ * halfW);
-          posAttr.setXYZ(baseIdx + 1, cx + sideX * halfW, yR, cz + sideZ * halfW);
-
-          totalDrop += Math.max(0, cy - sp.radius - hC.y);
-          if (hC.isWater) waterHits++;
+          this.dropOverElevated = !midDropHit.isWater && midDropHit.y > centerGroundY + 0.06;
+          const avgDrop = totalDrop / DROP_SHADOW_STATIONS;
+          const heightFade = Math.max(0.32, Math.min(0.84, 0.84 - avgDrop * 0.14));
+          this.dropShadowMat.opacity = heightFade;
+          this.dropShadowMat.color.setHex(waterHits >= DROP_SHADOW_STATIONS * 0.5 ? 0xb5dcff : 0xffffff);
+          this.dropShadowMesh.visible = true;
         }
-
-        posAttr.needsUpdate = true;
-        this.dropShadowGeo.computeBoundingSphere();
-        // Track whether the carried log sits above another log/stool/obstacle for zero-toss vertical stacking
-        const centerGroundY = sampler.heightAt(carried.data.x, carried.data.z) ?? -1e6;
-        const midDropHit = projectPointOntoDropSurface(
-          carried.data.x,
-          carried.data.z,
-          carried.data.y - epCarried.avgRadius * 0.2,
-          heightAt,
-          waterSurfaceAt,
-          this.dropObstaclesScratch,
-          this.dropLogSurfacesScratch,
-        );
-        this.dropOverElevated = !midDropHit.isWater && midDropHit.y > centerGroundY + 0.06;
-        const avgDrop = totalDrop / DROP_SHADOW_STATIONS;
-        const heightFade = Math.max(0.32, Math.min(0.84, 0.84 - avgDrop * 0.14));
-        this.dropShadowMat.opacity = heightFade;
-        this.dropShadowMat.color.setHex(waterHits >= DROP_SHADOW_STATIONS * 0.5 ? 0xb5dcff : 0xffffff);
-        this.dropShadowMesh.visible = true;
       }
     } else {
       this.dropShadowMesh.visible = false;
       this.dropOverElevated = false;
+      this.lastShadowLogCount = -1;
     }
 
     // 3) Update translucent perpendicular cutting guide at exact ray intersection point
@@ -1237,18 +1543,137 @@ export class PhysicalLogManager {
     return out;
   }
 
-  /** Wakes resting physical logs near `(x, z)` so newly placed obstacles (e.g. log stools) resolve collisions cleanly. */
+  /** Wakes resting physical logs near `(x, z)` and cascades upward through touching stacked logs. */
   wakeNear(x: number, z: number, radiusM = 3.5): void {
     const r = Math.max(0.5, radiusM);
+    const woken: PhysicalLogBody[] = [];
     for (const [id, entry] of this.entries) {
       if (id === this.carriedId) continue;
       const reach = r + entry.body.segLen * 0.55;
       const dx = entry.data.x - x;
       const dz = entry.data.z - z;
       if (dx * dx + dz * dz <= reach * reach) {
-        wakeLogBody(entry.body);
+        if (entry.body.sleeping) {
+          wakeLogBody(entry.body);
+          woken.push(entry.body);
+        } else {
+          woken.push(entry.body);
+        }
       }
     }
+    // Cascade wake upward through overlapping sleepers (prevents orphaned floating sky-logs)
+    for (let head = 0; head < woken.length; head++) {
+      const src = woken[head];
+      for (const [id, entry] of this.entries) {
+        if (id === this.carriedId) continue;
+        const dst = entry.body;
+        if (!dst.sleeping) continue;
+        const reach = src.segLen * 0.55 + dst.segLen * 0.55 + src.avgRadius + dst.avgRadius + 0.15;
+        const dx = dst.data.x - src.data.x;
+        const dy = dst.data.y - src.data.y;
+        const dz = dst.data.z - src.data.z;
+        if (dx * dx + dy * dy + dz * dz <= reach * reach) {
+          wakeLogBody(dst);
+          woken.push(dst);
+        }
+      }
+    }
+  }
+
+  /** Updates the optional dev-only debug wireframe showing spine axes, radii, contacts, and sleep states. */
+  private updateDebugOverlay(bodies: ReadonlyArray<PhysicalLogBody>): void {
+    if (!this.debugAxesMesh || !this.debugAxesPos || !this.debugAxesCol) return;
+    if (!this.debugContactsMesh || !this.debugContactsPos || !this.debugContactsCol) return;
+    const ap = this.debugAxesPos;
+    const ac = this.debugAxesCol;
+    let aOff = 0;
+    const pushAxisLine = (
+      x0: number, y0: number, z0: number,
+      x1: number, y1: number, z1: number,
+      r: number, g: number, b: number,
+    ) => {
+      if (aOff + 6 > ap.length) return;
+      ap[aOff] = x0; ap[aOff + 1] = y0; ap[aOff + 2] = z0;
+      ap[aOff + 3] = x1; ap[aOff + 4] = y1; ap[aOff + 5] = z1;
+      ac[aOff] = r; ac[aOff + 1] = g; ac[aOff + 2] = b;
+      ac[aOff + 3] = r; ac[aOff + 4] = g; ac[aOff + 5] = b;
+      aOff += 6;
+    };
+
+    const ringSegs = 8;
+    for (let i = 0; i < bodies.length; i++) {
+      const body = bodies[i];
+      const ep = getLogWorldEndpoints(body);
+      const rCol = body.sleeping ? 0.25 : 1.0;
+      const gCol = body.sleeping ? 0.95 : 0.62;
+      const bCol = body.sleeping ? 0.45 : 0.15;
+
+      // 2-segment spine axis
+      if (body._epIsBent) {
+        pushAxisLine(ep.ax, ep.ay, ep.az, body._epMidX, body._epMidY, body._epMidZ, rCol, gCol, bCol);
+        pushAxisLine(body._epMidX, body._epMidY, body._epMidZ, ep.bx, ep.by, ep.bz, rCol, gCol, bCol);
+      } else {
+        pushAxisLine(ep.ax, ep.ay, ep.az, ep.bx, ep.by, ep.bz, rCol, gCol, bCol);
+      }
+
+      // Cross-section basis for radius rings
+      const refY = Math.abs(ep.dirY) > 0.9 ? 0 : 1;
+      const refX = Math.abs(ep.dirY) > 0.9 ? 1 : 0;
+      let ux = refY * ep.dirZ;
+      let uy = -refX * ep.dirZ;
+      let uz = refX * ep.dirY;
+      const uLen = Math.hypot(ux, uy, uz) || 1;
+      ux /= uLen; uy /= uLen; uz /= uLen;
+      const vx = ep.dirY * uz - ep.dirZ * uy;
+      const vy = ep.dirZ * ux - ep.dirX * uz;
+      const vz = ep.dirX * uy - ep.dirY * ux;
+
+      const drawRing = (cx: number, cy: number, cz: number, rad: number) => {
+        for (let s = 0; s < ringSegs; s++) {
+          const a0 = (s / ringSegs) * Math.PI * 2;
+          const a1 = ((s + 1) / ringSegs) * Math.PI * 2;
+          const c0 = Math.cos(a0), s0 = Math.sin(a0);
+          const c1 = Math.cos(a1), s1 = Math.sin(a1);
+          pushAxisLine(
+            cx + (ux * c0 + vx * s0) * rad,
+            cy + (uy * c0 + vy * s0) * rad,
+            cz + (uz * c0 + vz * s0) * rad,
+            cx + (ux * c1 + vx * s1) * rad,
+            cy + (uy * c1 + vy * s1) * rad,
+            cz + (uz * c1 + vz * s1) * rad,
+            rCol, gCol, bCol,
+          );
+        }
+      };
+      drawRing(ep.ax, ep.ay, ep.az, ep.radiusA);
+      drawRing(body._epMidX, body._epMidY, body._epMidZ, body._epRadiusM);
+      drawRing(ep.bx, ep.by, ep.bz, ep.radiusB);
+    }
+    this.debugAxesMesh.geometry.setDrawRange(0, aOff / 3);
+    this.debugAxesMesh.geometry.attributes.position.needsUpdate = true;
+    this.debugAxesMesh.geometry.attributes.color.needsUpdate = true;
+
+    const cp = this.debugContactsPos;
+    const cc = this.debugContactsCol;
+    let cOff = 0;
+    const contacts = this.debugContactsScratch;
+    for (let i = 0; i < contacts.length; i++) {
+      if (cOff + 6 > cp.length) break;
+      const ct = contacts[i];
+      const len = 0.22 + Math.min(0.45, ct.penetration * 4.0);
+      const isDeep = ct.penetration > 0.03;
+      const cr = isDeep ? 1.0 : 0.2;
+      const cg = isDeep ? 0.2 : 0.9;
+      const cb = isDeep ? 0.2 : 1.0;
+      cp[cOff] = ct.px; cp[cOff + 1] = ct.py; cp[cOff + 2] = ct.pz;
+      cp[cOff + 3] = ct.px + ct.nx * len; cp[cOff + 4] = ct.py + ct.ny * len; cp[cOff + 5] = ct.pz + ct.nz * len;
+      cc[cOff] = cr; cc[cOff + 1] = cg; cc[cOff + 2] = cb;
+      cc[cOff + 3] = cr; cc[cOff + 4] = cg; cc[cOff + 5] = cb;
+      cOff += 6;
+    }
+    this.debugContactsMesh.geometry.setDrawRange(0, cOff / 3);
+    this.debugContactsMesh.geometry.attributes.position.needsUpdate = true;
+    this.debugContactsMesh.geometry.attributes.color.needsUpdate = true;
   }
 
   /** Utility helper for world-space point checks in tests/callers. */

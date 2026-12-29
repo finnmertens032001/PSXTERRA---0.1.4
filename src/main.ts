@@ -376,7 +376,15 @@ const _chopStumpsScratch: ChoppableStumpCollider[] = [];
 const _chopStonesScratch: ChoppableStoneCollider[] = [];
 const _physicsTrunksScratch: TrunkCollider[] = [];
 const _physicsTreesScratch: PhysicsCylinderObstacle[] = [];
+const _physicsTreesPool: PhysicsCylinderObstacle[] = [];
+let _physicsTreesDirty = true;
+let _lastPhysicsTreesX = NaN;
+let _lastPhysicsTreesZ = NaN;
 const _dropSurfacesScratch: PhysicsCylinderObstacle[] = [];
+const _dropSurfacesPool: PhysicsCylinderObstacle[] = [];
+let _dropSurfacesDirty = true;
+let _lastDropSurfX = NaN;
+let _lastDropSurfZ = NaN;
 let lastChopTarget: ChopTargetHit | null = null;
 let chopPunchTimer = 0;
 
@@ -688,11 +696,6 @@ function flushPendingPhysicalLogsSave(): void {
 }
 
 function persistPhysicalLogsState(): void {
-  camera.getWorldDirection(_aimDir);
-  const recs = physicalLogs.getRecordsForSave(_playerVec, _aimDir, sampler);
-  if (currentMapData) {
-    currentMapData.physicalLogs = recs;
-  }
   if (currentMapMeta?.id) {
     physicalLogSaveDirty = true;
     if (physicalLogSaveTimer !== null) window.clearTimeout(physicalLogSaveTimer);
@@ -700,6 +703,8 @@ function persistPhysicalLogsState(): void {
       physicalLogSaveTimer = null;
       flushPendingPhysicalLogsSave();
     }, 600);
+  } else if (currentMapData) {
+    physicalLogSaveDirty = true;
   }
 }
 
@@ -731,6 +736,7 @@ function standUpFromLogStool(): void {
 /** Removes a baked tree and automatically returns any torches attached to it to the hotbar. */
 function removeWorldTreeById(treeId: number): number[] {
   const removedIds = world.removeTreeById(treeId);
+  _physicsTreesDirty = true;
   const refunded = placedTorches.removeAttachedToTreeIds(new Set([treeId]), appScreen === 'game');
   if (refunded.length > 0) {
     hotbar.state.addTorch(refunded.length);
@@ -1652,6 +1658,8 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   placedCampfires.loadRecords(data.placedCampfires);
   placedLogStools.loadRecords(data.placedLogStools);
   physicalLogs.loadRecords(data.physicalLogs);
+  _physicsTreesDirty = true;
+  _dropSurfacesDirty = true;
   for (const st of placedLogStools.getRecords()) {
     physicalLogs.wakeNear(st.x, st.z, 2.5);
   }
@@ -1848,6 +1856,7 @@ controls.onMouseAction('secondary', () => {
     const consumed = hotbar.state.consumeInventoryItem('campfire', 1);
     if (!consumed.ok) return;
     placedCampfires.placeFromEval(ev, CAMPFIRE_INITIAL_FUEL_S);
+    _dropSurfacesDirty = true;
     hotbar.syncSlots(consumed.touchedHotbar);
     if (currentMapData) {
       currentMapData.hotbarSlots = hotbar.state.getSlotsSnapshot();
@@ -1864,6 +1873,7 @@ controls.onMouseAction('secondary', () => {
     const consumed = hotbar.state.consumeInventoryItem(heldWood, 1);
     if (!consumed.ok) return;
     placedLogStools.placeFromEval(ev, heldWood);
+    _physicsTreesDirty = true;
     physicalLogs.wakeNear(ev.x, ev.z, 2.5);
     hotbar.syncSlots(consumed.touchedHotbar);
     if (currentMapData) {
@@ -1879,6 +1889,7 @@ controls.onMouseAction('secondary', () => {
   if (!hit) return;
   if (!hotbar.state.consumeTorch()) return;
   placedTorches.placeFromHit(hit);
+  _physicsTreesDirty = true;
   hotbar.syncCount();
   audio.playTorchPlace();
   persistTorchState();
@@ -1907,6 +1918,7 @@ function performChopHit(): void {
     woodChopping.spawnHitSplinters(hit.x, hit.y + 0.04, hit.z, 0, 1, 0, 2, 'dust');
     chopBar.hide();
     world.removeStoneByKey(hit.key);
+    _dropSurfacesDirty = true;
     woodChopping.spawnWoodDropsBurst(
       hit.originX,
       hit.originY + 0.18,
@@ -2020,6 +2032,8 @@ function performChopHit(): void {
     );
   } else {
     world.removeStumpByKey(hit.key);
+    _physicsTreesDirty = true;
+    _dropSurfacesDirty = true;
     woodChopping.spawnWoodDropsBurst(
       hit.originX - 0.25,
       hit.originY + 0.35,
@@ -2102,6 +2116,7 @@ function performCampfireHit(cfId: string): void {
   chopBar.hide();
   const broken = placedCampfires.breakCampfire(cfId);
   if (!broken) return;
+  _dropSurfacesDirty = true;
   audio.playWoodBreak();
   audio.playStoneBreak();
   woodChopping.spawnHitSplinters(broken.x, broken.y + 0.08, broken.z, 0, 1, 0, 3, 'dust');
@@ -2189,6 +2204,7 @@ function performLogStoolHit(stoolId: string): void {
   if (sittingStoolId === stoolId) standUpFromLogStool();
   const broken = placedLogStools.breakLogStool(stoolId);
   if (!broken) return;
+  _physicsTreesDirty = true;
   audio.playWoodBreak();
   woodChopping.spawnWoodDropsBurst(
     broken.x - 0.15,
@@ -2211,6 +2227,7 @@ controls.onMouseAction('primary', () => {
   if (id) {
     const broken = placedTorches.breakTorch(id);
     if (!broken) return;
+    _physicsTreesDirty = true;
     const res = hotbar.state.addItem('torch', 1, undefined, true);
     hotbar.syncSlots(res.touchedSlots);
     audio.playTorchBreak();
@@ -2712,34 +2729,89 @@ function renderWorldFrame(dtSim: number): void {
     torchHintEl.classList.add('hidden');
     campfireHintEl.classList.add('hidden');
   }
-  _physicsTrunksScratch.length = 0;
-  _physicsTreesScratch.length = 0;
-  world.collectNearbyTrunks(_playerVec.x, _playerVec.z, 22, _physicsTrunksScratch);
-  for (let i = 0; i < _physicsTrunksScratch.length; i++) {
-    const tr = _physicsTrunksScratch[i];
-    const baseY = sampler.heightAt(tr.x, tr.z) ?? _playerVec.y;
-    _physicsTreesScratch.push({ x: tr.x, baseY, z: tr.z, radius: tr.radius, height: 10 });
+  const needPhysicsTrees =
+    physicalLogs.hasAwakeLogs() ||
+    woodChopping.hasAwakeDrops() ||
+    physicalLogs.isCarrying() ||
+    Math.hypot(player.moveVx ?? 0, player.moveVz ?? 0) > 0.12;
+  if (needPhysicsTrees) {
+    const movedSq =
+      (_playerVec.x - _lastPhysicsTreesX) * (_playerVec.x - _lastPhysicsTreesX) +
+      (_playerVec.z - _lastPhysicsTreesZ) * (_playerVec.z - _lastPhysicsTreesZ);
+    if (_physicsTreesDirty || !(movedSq <= 4.0)) {
+      _physicsTreesDirty = false;
+      _lastPhysicsTreesX = _playerVec.x;
+      _lastPhysicsTreesZ = _playerVec.z;
+      _physicsTrunksScratch.length = 0;
+      _physicsTreesScratch.length = 0;
+      world.collectNearbyTrunks(_playerVec.x, _playerVec.z, 22, _physicsTrunksScratch);
+      for (let i = 0; i < _physicsTrunksScratch.length; i++) {
+        const tr = _physicsTrunksScratch[i];
+        const baseY = sampler.heightAt(tr.x, tr.z) ?? _playerVec.y;
+        let obs = _physicsTreesPool[i];
+        if (!obs) {
+          obs = { x: tr.x, baseY, z: tr.z, radius: tr.radius, height: 10 };
+          _physicsTreesPool.push(obs);
+        } else {
+          obs.x = tr.x;
+          obs.baseY = baseY;
+          obs.z = tr.z;
+          obs.radius = tr.radius;
+          obs.height = 10;
+        }
+        _physicsTreesScratch.push(obs);
+      }
+      placedLogStools.collectPhysicsObstacles(_playerVec.x, _playerVec.z, 22, _physicsTreesScratch);
+      placedTorches.collectPhysicsObstacles(_playerVec.x, _playerVec.z, 22, _physicsTreesScratch);
+    }
   }
-  placedLogStools.collectPhysicsObstacles(_playerVec.x, _playerVec.z, 22, _physicsTreesScratch);
-  _dropSurfacesScratch.length = 0;
   if (physicalLogs.isCarrying()) {
-    world.collectNearbyTorchStumps(_playerVec.x, _playerVec.z, 9.0, _aimStumpsScratch);
-    for (let i = 0; i < _aimStumpsScratch.length; i++) {
-      const st = _aimStumpsScratch[i];
-      _dropSurfacesScratch.push({ x: st.x, baseY: st.baseY, z: st.z, radius: st.radiusM, height: st.heightM });
-    }
-    world.collectNearbyTorchRocks(_playerVec.x, _playerVec.z, 9.0, _aimRocksScratch);
-    for (let i = 0; i < _aimRocksScratch.length; i++) {
-      const rk = _aimRocksScratch[i];
-      _dropSurfacesScratch.push({ x: rk.x, baseY: rk.y, z: rk.z, radius: rk.radiusM, height: rk.heightM });
-    }
-    for (const cf of placedCampfires.getRecords()) {
-      const dx = cf.x - _playerVec.x;
-      const dz = cf.z - _playerVec.z;
-      if (dx * dx + dz * dz <= 81) {
-        _dropSurfacesScratch.push({ x: cf.x, baseY: cf.y, z: cf.z, radius: 0.52, height: 0.18 });
+    const dropMovedSq =
+      (_playerVec.x - _lastDropSurfX) * (_playerVec.x - _lastDropSurfX) +
+      (_playerVec.z - _lastDropSurfZ) * (_playerVec.z - _lastDropSurfZ);
+    if (_dropSurfacesDirty || !(dropMovedSq <= 0.56)) {
+      _dropSurfacesDirty = false;
+      _lastDropSurfX = _playerVec.x;
+      _lastDropSurfZ = _playerVec.z;
+      _dropSurfacesScratch.length = 0;
+      let poolIdx = 0;
+      const pushDropObs = (x: number, baseY: number, z: number, radius: number, height: number) => {
+        let obs = _dropSurfacesPool[poolIdx];
+        if (!obs) {
+          obs = { x, baseY, z, radius, height };
+          _dropSurfacesPool.push(obs);
+        } else {
+          obs.x = x;
+          obs.baseY = baseY;
+          obs.z = z;
+          obs.radius = radius;
+          obs.height = height;
+        }
+        poolIdx++;
+        _dropSurfacesScratch.push(obs);
+      };
+      world.collectNearbyTorchStumps(_playerVec.x, _playerVec.z, 9.0, _aimStumpsScratch);
+      for (let i = 0; i < _aimStumpsScratch.length; i++) {
+        const st = _aimStumpsScratch[i];
+        pushDropObs(st.x, st.baseY, st.z, st.radiusM, st.heightM);
+      }
+      world.collectNearbyTorchRocks(_playerVec.x, _playerVec.z, 9.0, _aimRocksScratch);
+      for (let i = 0; i < _aimRocksScratch.length; i++) {
+        const rk = _aimRocksScratch[i];
+        pushDropObs(rk.x, rk.y, rk.z, rk.radiusM, rk.heightM);
+      }
+      const campfires = placedCampfires.getRecords();
+      for (let i = 0; i < campfires.length; i++) {
+        const cf = campfires[i];
+        const dx = cf.x - _playerVec.x;
+        const dz = cf.z - _playerVec.z;
+        if (dx * dx + dz * dz <= 81) {
+          pushDropObs(cf.x, cf.y, cf.z, 0.52, 0.18);
+        }
       }
     }
+  } else {
+    _dropSurfacesScratch.length = 0;
   }
   physicalLogs.update(
     dtSim,
@@ -2752,6 +2824,9 @@ function renderWorldFrame(dtSim: number): void {
     _waterSurfaceQuery,
     _dropSurfacesScratch,
     _chopLogsScratch,
+    player.y - CONFIG.PLAYER_EYE_HEIGHT_M,
+    player.moveVx ?? 0,
+    player.moveVz ?? 0,
   );
 
   // Advance chopping progress auto-hide & 3D falling trees / dropped logs / auto-pickup

@@ -93,6 +93,21 @@ function tangentBasis(tx: number, ty: number, tz: number): {
   return { rx, ry, rz, ux, uy, uz };
 }
 
+const _natRingPool: RingPoint[][] = [];
+const _natSpineScratch: Array<{ x: number; y: number; z: number; tx: number; ty: number; tz: number; u: number }> = [];
+
+function getScratchRing(s: number, sides: number): RingPoint[] {
+  let ring = _natRingPool[s];
+  if (!ring) {
+    ring = [];
+    _natRingPool[s] = ring;
+  }
+  while (ring.length < sides) {
+    ring.push({ x: 0, y: 0, z: 0, cos: 1, sin: 0 });
+  }
+  return ring;
+}
+
 /**
  * Builds an exact, watertight, low-poly PS1 natural trunk geometry for a SavedPhysicalLog.
  *
@@ -108,36 +123,100 @@ export function buildNaturalLogGeometry(log: SavedPhysicalLog): THREE.BufferGeom
   const twistOffset = logHash(log.seed, 307) * Math.PI * 2;
   const vScale = 0.72; // continuous world-scaled bark tiling along full parent trunk
 
-  const rings: RingPoint[][] = [];
-  const ringSpine: Array<{ x: number; y: number; z: number; tx: number; ty: number; tz: number; u: number }> = [];
-
   for (let s = 0; s <= axialSegs; s++) {
     const frac = s / axialSegs;
     const u = log.u0 + (log.u1 - log.u0) * frac;
     const sp = sampleTrunkSpine(log, u);
     const basis = tangentBasis(sp.tx, sp.ty, sp.tz);
-    ringSpine.push({ x: sp.x, y: sp.y, z: sp.z, tx: sp.tx, ty: sp.ty, tz: sp.tz, u });
+    let spDst = _natSpineScratch[s];
+    if (!spDst) {
+      spDst = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1, u: 0 };
+      _natSpineScratch[s] = spDst;
+    }
+    spDst.x = sp.x;
+    spDst.y = sp.y;
+    spDst.z = sp.z;
+    spDst.tx = sp.tx;
+    spDst.ty = sp.ty;
+    spDst.tz = sp.tz;
+    spDst.u = u;
 
-    const ring: RingPoint[] = [];
+    const ring = getScratchRing(s, sides);
     for (let i = 0; i < sides; i++) {
       const ang = (i / sides) * Math.PI * 2 + twistOffset;
       const wobble = sampleTrunkRadialWobble(log.seed, u, ang);
       const r = sp.radius * wobble;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
-      ring.push({
-        x: sp.x + (basis.rx * ca + basis.ux * sa) * r,
-        y: sp.y + (basis.ry * ca + basis.uy * sa) * r,
-        z: sp.z + (basis.rz * ca + basis.uz * sa) * r,
-        cos: ca,
-        sin: sa,
-      });
+      const pt = ring[i];
+      pt.x = sp.x + (basis.rx * ca + basis.ux * sa) * r;
+      pt.y = sp.y + (basis.ry * ca + basis.uy * sa) * r;
+      pt.z = sp.z + (basis.rz * ca + basis.uz * sa) * r;
+      pt.cos = ca;
+      pt.sin = sa;
     }
-    rings.push(ring);
   }
+  const rings = _natRingPool;
+  const ringSpine = _natSpineScratch;
 
-  const positions: number[] = [];
-  const uvs: number[] = [];
+  // Pre-allocate exact vertex buffers (zero dynamic array resizing/GC during repeated cutting!)
+  const barkVertCount = axialSegs * sides * 6;
+  const capVertCount = sides * 6;
+  const totalVertCount = barkVertCount + capVertCount;
+  const positions = new Float32Array(totalVertCount * 3);
+  const uvs = new Float32Array(totalVertCount * 2);
+  let pOff = 0;
+  let uOff = 0;
+
+  const writeTriOut = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    uax: number, uay: number,
+    ubx: number, uby: number,
+    ucx: number, ucy: number,
+    ox: number, oy: number, oz: number,
+  ) => {
+    const e1x = bx - ax;
+    const e1y = by - ay;
+    const e1z = bz - az;
+    const e2x = cx - ax;
+    const e2y = cy - ay;
+    const e2z = cz - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    positions[pOff] = ax;
+    positions[pOff + 1] = ay;
+    positions[pOff + 2] = az;
+    uvs[uOff] = uax;
+    uvs[uOff + 1] = uay;
+    if (nx * ox + ny * oy + nz * oz >= 0) {
+      positions[pOff + 3] = bx;
+      positions[pOff + 4] = by;
+      positions[pOff + 5] = bz;
+      positions[pOff + 6] = cx;
+      positions[pOff + 7] = cy;
+      positions[pOff + 8] = cz;
+      uvs[uOff + 2] = ubx;
+      uvs[uOff + 3] = uby;
+      uvs[uOff + 4] = ucx;
+      uvs[uOff + 5] = ucy;
+    } else {
+      positions[pOff + 3] = cx;
+      positions[pOff + 4] = cy;
+      positions[pOff + 5] = cz;
+      positions[pOff + 6] = bx;
+      positions[pOff + 7] = by;
+      positions[pOff + 8] = bz;
+      uvs[uOff + 2] = ucx;
+      uvs[uOff + 3] = ucy;
+      uvs[uOff + 4] = ubx;
+      uvs[uOff + 5] = uby;
+    }
+    pOff += 9;
+    uOff += 6;
+  };
 
   // Group 0: Bark side surface
   for (let s = 0; s < axialSegs; s++) {
@@ -147,6 +226,9 @@ export function buildNaturalLogGeometry(log: SavedPhysicalLog): THREE.BufferGeom
     const sp1 = ringSpine[s + 1];
     const v0 = sp0.u * log.lengthM * vScale;
     const v1 = sp1.u * log.lengthM * vScale;
+    const midSX = (sp0.x + sp1.x) * 0.5;
+    const midSY = (sp0.y + sp1.y) * 0.5;
+    const midSZ = (sp0.z + sp1.z) * 0.5;
 
     for (let i = 0; i < sides; i++) {
       const j = (i + 1) % sides;
@@ -154,30 +236,24 @@ export function buildNaturalLogGeometry(log: SavedPhysicalLog): THREE.BufferGeom
       const b = r0[j];
       const c = r1[i];
       const d = r1[j];
-      // Wrap bark texture cleanly around circumference (1.0..1.5 repeats based on girth)
       const u0 = (i / sides) * 1.5;
       const u1 = ((i + 1) / sides) * 1.5;
-      const midX = (a.x + b.x + c.x + d.x) * 0.25 - (sp0.x + sp1.x) * 0.5;
-      const midY = (a.y + b.y + c.y + d.y) * 0.25 - (sp0.y + sp1.y) * 0.5;
-      const midZ = (a.z + b.z + c.z + d.z) * 0.25 - (sp0.z + sp1.z) * 0.5;
+      const midX = (a.x + b.x + c.x + d.x) * 0.25 - midSX;
+      const midY = (a.y + b.y + c.y + d.y) * 0.25 - midSY;
+      const midZ = (a.z + b.z + c.z + d.z) * 0.25 - midSZ;
 
-      pushTriOut(
-        positions, uvs, null,
+      writeTriOut(
         a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z,
         u0, v0, u1, v0, u0, v1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1,
         midX, midY, midZ,
       );
-      pushTriOut(
-        positions, uvs, null,
+      writeTriOut(
         b.x, b.y, b.z, d.x, d.y, d.z, c.x, c.y, c.z,
         u1, v0, u1, v1, u0, v1,
-        1, 1, 1, 1, 1, 1, 1, 1, 1,
         midX, midY, midZ,
       );
     }
   }
-  const barkVertCount = positions.length / 3;
 
   // Group 1: Sealed concentric wood-ring end caps
   const pushEndCap = (ring: RingPoint[], sp: typeof ringSpine[number], sign: -1 | 1) => {
@@ -188,15 +264,13 @@ export function buildNaturalLogGeometry(log: SavedPhysicalLog): THREE.BufferGeom
       const j = (i + 1) % sides;
       const p0 = ring[i];
       const p1 = ring[j];
-      pushTriOut(
-        positions, uvs, null,
+      writeTriOut(
         sp.x, sp.y, sp.z,
         p0.x, p0.y, p0.z,
         p1.x, p1.y, p1.z,
         0.5, 0.5,
         0.5 + p0.cos * 0.47, 0.5 + p0.sin * 0.47,
         0.5 + p1.cos * 0.47, 0.5 + p1.sin * 0.47,
-        1, 1, 1, 1, 1, 1, 1, 1, 1,
         ox, oy, oz,
       );
     }
@@ -204,12 +278,11 @@ export function buildNaturalLogGeometry(log: SavedPhysicalLog): THREE.BufferGeom
   pushEndCap(rings[0], ringSpine[0], -1);
   pushEndCap(rings[axialSegs], ringSpine[axialSegs], 1);
 
-  const totalVertCount = positions.length / 3;
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.addGroup(0, barkVertCount, 0);
-  geo.addGroup(barkVertCount, totalVertCount - barkVertCount, 1);
+  geo.addGroup(barkVertCount, capVertCount, 1);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;

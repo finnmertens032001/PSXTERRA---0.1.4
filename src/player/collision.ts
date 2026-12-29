@@ -55,6 +55,9 @@ export interface PlayerState {
   stepEvent?: boolean;
   landEvent?: number;
   moveSpeed?: number;
+  /** Intended horizontal movement velocity (m/s) before obstacle push-out (used for physical log pushing). */
+  moveVx?: number;
+  moveVz?: number;
   crouchOffset?: number;
   // Wading & swimming state
   swimming?: boolean;
@@ -208,6 +211,8 @@ export function stepPlayer(
     state.crouchOffset = 0;
     state.stepEvent = false;
     state.moveSpeed = speed * mag;
+    state.moveVx = 0;
+    state.moveVz = 0;
     state.swimming = false;
     state.wading = false;
     state.swimVx = 0;
@@ -270,6 +275,8 @@ export function stepPlayer(
     state.bobOffsetY = res.bobOffsetY;
     state.stepEvent = false;
     state.moveSpeed = res.moveSpeed;
+    state.moveVx = swimState.vx;
+    state.moveVz = swimState.vz;
     state.splashEvent = res.enteredWater ? res.splashIntensity : 0;
     state.strokeEvent = res.strokeEvent;
     const wFinal = waterAt(state.x, state.z);
@@ -332,6 +339,8 @@ export function stepPlayer(
   }
   const nextX = state.x + moveX * speed * dt;
   const nextZ = state.z + moveZ * speed * dt;
+  state.moveVx = moveX * speed;
+  state.moveVz = moveZ * speed;
   const nextGround = flatGroundY !== undefined ? flatGroundY : sampler.heightAt(nextX, nextZ);
 
   if (nextGround !== null) {

@@ -726,8 +726,9 @@ export function sanitizeSavedPhysicalLogs(raw: unknown): SavedPhysicalLog[] {
   return out;
 }
 
-/** Creates a deterministic SavedPhysicalLog from a procedural fallen log descriptor. */
-export function createPhysicalLogFromProcedural(
+/** Populates an existing SavedPhysicalLog in-place from a procedural fallen log (zero allocations). */
+export function fillPhysicalLogFromProcedural(
+  out: SavedPhysicalLog,
   id: string,
   ax: number,
   ay: number,
@@ -755,23 +756,72 @@ export function createPhysicalLogFromProcedural(
   const tipRadiusM = clamp(baseRadiusM * (woodItem === 'wood_pine' ? 0.72 + r3 * 0.14 : 0.66 + r3 * 0.18), 0.06, baseRadiusM * 0.96);
   const bendScale = woodItem === 'wood_pine' ? 0.012 : woodItem === 'wood_birch' ? 0.022 : 0.03;
 
-  return {
+  out.id = id;
+  out.woodItem = woodItem;
+  out.species = species;
+  out.x = (ax + bx) * 0.5;
+  out.y = (ay + by) * 0.5;
+  out.z = (az + bz) * 0.5;
+  out.yaw = yaw;
+  out.pitch = pitch;
+  out.roll = (r4 * 2 - 1) * 0.4;
+  out.lengthM = safeLen;
+  out.baseRadiusM = baseRadiusM;
+  out.tipRadiusM = tipRadiusM;
+  out.bendX = (r3 * 2 - 1) * safeLen * bendScale;
+  out.bendY = 0;
+  out.seed = seed;
+  out.u0 = 0;
+  out.u1 = 1;
+  return out;
+}
+
+/** Creates a deterministic SavedPhysicalLog from a procedural fallen log descriptor. */
+export function createPhysicalLogFromProcedural(
+  id: string,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  radius: number,
+  lengthM: number,
+  woodItem: WoodItemId,
+  species: ForestSpeciesCode,
+  seed: number,
+): SavedPhysicalLog {
+  return fillPhysicalLogFromProcedural(
+    {
+      id,
+      woodItem,
+      species,
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      lengthM: 1,
+      baseRadiusM: 0.1,
+      tipRadiusM: 0.08,
+      bendX: 0,
+      bendY: 0,
+      seed,
+      u0: 0,
+      u1: 1,
+    },
     id,
+    ax,
+    ay,
+    az,
+    bx,
+    by,
+    bz,
+    radius,
+    lengthM,
     woodItem,
     species,
-    x: (ax + bx) * 0.5,
-    y: (ay + by) * 0.5,
-    z: (az + bz) * 0.5,
-    yaw,
-    pitch,
-    roll: (r4 * 2 - 1) * 0.4,
-    lengthM: safeLen,
-    baseRadiusM,
-    tipRadiusM,
-    bendX: (r3 * 2 - 1) * safeLen * bendScale,
-    bendY: 0,
     seed,
-    u0: 0,
-    u1: 1,
-  };
+  );
 }

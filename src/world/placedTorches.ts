@@ -39,6 +39,10 @@ import {
   type RaycastWorldQuery,
   type TorchHitResult,
 } from './torchPlacement';
+import type { PhysicsCylinderObstacle } from './physicsState';
+
+export const TORCH_COLLIDER_RADIUS_M = 0.055;
+export const TORCH_COLLIDER_HEIGHT_M = TORCH_GROUND_HANDLE_HEIGHT_M + 0.12;
 
 const MAX_SPARK_PARTICLES = 48;
 const GLOW_LEVELS = [0.38, 0.44, 0.50, 0.56] as const;
@@ -416,6 +420,27 @@ export class PlacedTorchManager {
     const out: SavedPlacedTorch[] = [];
     for (const entry of this.torches.values()) out.push({ ...entry.record });
     return out;
+  }
+
+  /** Exports tight cylinder obstacles for planted torches so physical logs and dropped items collide cleanly with them. */
+  collectPhysicsObstacles(px: number, pz: number, radiusM: number, out: PhysicsCylinderObstacle[]): void {
+    if (this.torches.size === 0) return;
+    const limSq = (radiusM + 0.5) * (radiusM + 0.5);
+    for (const entry of this.torches.values()) {
+      const r = entry.record;
+      // Skip wall/trunk-mounted torches since their supporting trunk/rock already provides collision
+      if (r.attachedTreeId !== undefined || Math.abs(r.ny) < 0.48) continue;
+      const dx = r.x - px;
+      const dz = r.z - pz;
+      if (dx * dx + dz * dz > limSq) continue;
+      out.push({
+        x: r.x,
+        baseY: r.y,
+        z: r.z,
+        radius: TORCH_COLLIDER_RADIUS_M,
+        height: TORCH_COLLIDER_HEIGHT_M,
+      });
+    }
   }
 
   clear(): void {

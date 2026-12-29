@@ -60,6 +60,7 @@ import {
   resolveItemItemCollision,
   resolveItemLogCollision,
   resolveItemTreeCollision,
+  SpatialHashGrid,
   stepDroppedItemBody,
   wakeItemBody,
   type DroppedItemBody,
@@ -147,6 +148,13 @@ const ITEM_PHYSICS_SUBSTEPS = 2;
 const ITEM_SOLVER_ITERS = 3;
 const MAX_SPLINTERS = 84;
 const MAX_FALLING_TREES = 8;
+const _itemActiveScratch: WoodDropSlot[] = [];
+const _itemGrid = new SpatialHashGrid(1.6, 512);
+const _itemLogGrid = new SpatialHashGrid(4.0, 512);
+const _itemTreeGrid = new SpatialHashGrid(4.0, 512);
+const _itemQueryScratch: number[] = [];
+const _itemLogQueryScratch: number[] = [];
+const _itemTreeQueryScratch: number[] = [];
 
 function speciesToFoliageTexture(species: ForestSpeciesCode, f: FoliageTextureSet): THREE.Texture {
   switch (species) {
@@ -869,45 +877,99 @@ export class WoodChoppingSystem {
       }
     }
 
-    // 2) Multi-substep real rigid-body physics for all active dropped items (zero fake hover/spin)
-    const activeSlots: WoodDropSlot[] = [];
+    // 2) Multi-substep real rigid-body physics for all active dropped items (zero per-frame allocations + broadphase!)
+    const activeSlots = _itemActiveScratch;
+    activeSlots.length = 0;
+    let anyItemAwake = false;
     for (let i = 0; i < this.dropPool.length; i++) {
       const d = this.dropPool[i];
       if (!d.active) continue;
       d.age += step;
       if (d.pullRejectCooldown > 0) d.pullRejectCooldown = Math.max(0, d.pullRejectCooldown - step);
       activeSlots.push(d);
+      if (!d.body.sleeping) anyItemAwake = true;
     }
 
-    if (activeSlots.length > 0 && step > 0) {
+    if (anyItemAwake && step > 0) {
+      const useLogGrid = dynamicLogs !== undefined && dynamicLogs.length > 8;
+      if (useLogGrid && dynamicLogs) {
+        _itemLogGrid.clear();
+        for (let l = 0; l < dynamicLogs.length; l++) {
+          const lg = dynamicLogs[l];
+          _itemLogGrid.insert(l, lg.data.x, lg.data.z, lg.segLen * 0.55 + lg.avgRadius + 0.12);
+        }
+      }
+      const useTreeGrid = treeObstacles !== undefined && treeObstacles.length > 10;
+      if (useTreeGrid && treeObstacles) {
+        _itemTreeGrid.clear();
+        for (let t = 0; t < treeObstacles.length; t++) {
+          const tr = treeObstacles[t];
+          _itemTreeGrid.insert(t, tr.x, tr.z, tr.radius + 0.15);
+        }
+      }
+
       const subDt = step / ITEM_PHYSICS_SUBSTEPS;
       for (let sub = 0; sub < ITEM_PHYSICS_SUBSTEPS; sub++) {
         for (let i = 0; i < activeSlots.length; i++) {
           stepDroppedItemBody(activeSlots[i].body, subDt, heightAt, waterSurfaceAt);
         }
 
-        // Multiple solver iterations keep items, logs, and trunks cleanly separated
+        _itemGrid.clear();
+        let subAwake = false;
+        for (let i = 0; i < activeSlots.length; i++) {
+          const bi = activeSlots[i].body;
+          if (!bi.sleeping) subAwake = true;
+          _itemGrid.insert(i, bi.x, bi.z, bi.spec.halfLenM + bi.spec.radiusM + 0.08);
+        }
+        if (!subAwake) break;
+
         for (let iter = 0; iter < ITEM_SOLVER_ITERS; iter++) {
           for (let i = 0; i < activeSlots.length; i++) {
             const bi = activeSlots[i].body;
-            for (let j = i + 1; j < activeSlots.length; j++) {
-              resolveItemItemCollision(bi, activeSlots[j].body);
+            if (bi.sleeping) continue;
+            const qRad = bi.spec.halfLenM + bi.spec.radiusM + 0.08;
+            _itemGrid.query(bi.x, bi.z, qRad, _itemQueryScratch);
+            for (let k = 0; k < _itemQueryScratch.length; k++) {
+              const j = _itemQueryScratch[k];
+              if (j === i) continue;
+              const bj = activeSlots[j].body;
+              if (!bj.sleeping && j < i) continue;
+              resolveItemItemCollision(bi, bj);
             }
           }
+
           if (dynamicLogs && dynamicLogs.length > 0) {
             for (let i = 0; i < activeSlots.length; i++) {
               const bi = activeSlots[i].body;
-              for (let l = 0; l < dynamicLogs.length; l++) {
-                resolveItemLogCollision(bi, dynamicLogs[l]);
+              if (bi.sleeping) continue;
+              if (useLogGrid) {
+                const qRad = bi.spec.halfLenM + bi.spec.radiusM + 0.12;
+                _itemLogGrid.query(bi.x, bi.z, qRad, _itemLogQueryScratch);
+                for (let k = 0; k < _itemLogQueryScratch.length; k++) {
+                  resolveItemLogCollision(bi, dynamicLogs[_itemLogQueryScratch[k]]);
+                }
+              } else {
+                for (let l = 0; l < dynamicLogs.length; l++) {
+                  resolveItemLogCollision(bi, dynamicLogs[l]);
+                }
               }
             }
           }
+
           if (treeObstacles && treeObstacles.length > 0) {
             for (let i = 0; i < activeSlots.length; i++) {
               const bi = activeSlots[i].body;
               if (bi.sleeping) continue;
-              for (let t = 0; t < treeObstacles.length; t++) {
-                resolveItemTreeCollision(bi, treeObstacles[t]);
+              if (useTreeGrid) {
+                const qRad = bi.spec.halfLenM + bi.spec.radiusM + 0.15;
+                _itemTreeGrid.query(bi.x, bi.z, qRad, _itemTreeQueryScratch);
+                for (let k = 0; k < _itemTreeQueryScratch.length; k++) {
+                  resolveItemTreeCollision(bi, treeObstacles[_itemTreeQueryScratch[k]]);
+                }
+              } else {
+                for (let t = 0; t < treeObstacles.length; t++) {
+                  resolveItemTreeCollision(bi, treeObstacles[t]);
+                }
               }
             }
           }
@@ -955,13 +1017,22 @@ export class WoodChoppingSystem {
         }
       }
 
-      d.mesh.position.set(b.x, b.y, b.z);
-      d.mesh.rotation.set(b.rotX, b.rotY, b.rotZ, 'YXZ');
+      const poseChanged =
+        d.mesh.position.x !== b.x ||
+        d.mesh.position.y !== b.y ||
+        d.mesh.position.z !== b.z ||
+        d.mesh.rotation.x !== b.rotX ||
+        d.mesh.rotation.y !== b.rotY ||
+        d.mesh.rotation.z !== b.rotZ;
+      if (!b.sleeping || poseChanged) {
+        d.mesh.position.set(b.x, b.y, b.z);
+        d.mesh.rotation.set(b.rotX, b.rotY, b.rotZ, 'YXZ');
 
-      const heightAbove = Math.max(0, b.y - b.groundY);
-      const sScale = Math.max(0.48, 1.0 - heightAbove * 0.28) * d.baseShadowScale;
-      d.shadow.position.set(b.x, b.groundY + 0.035, b.z);
-      d.shadow.scale.set(sScale, 1, sScale);
+        const heightAbove = Math.max(0, b.y - b.groundY);
+        const sScale = Math.max(0.48, 1.0 - heightAbove * 0.28) * d.baseShadowScale;
+        d.shadow.position.set(b.x, b.groundY + 0.035, b.z);
+        d.shadow.scale.set(sScale, 1, sScale);
+      }
     }
 
     // 3) Update pooled 2D pixelated PS1 billboard sprite particles
@@ -1008,6 +1079,15 @@ export class WoodChoppingSystem {
       if (this.dropPool[i].active) drops++;
     }
     return { fallingTrees, drops };
+  }
+
+  /** Returns true when at least one active dropped item is awake and simulating. */
+  hasAwakeDrops(): boolean {
+    for (let i = 0; i < this.dropPool.length; i++) {
+      const d = this.dropPool[i];
+      if (d.active && !d.body.sleeping) return true;
+    }
+    return false;
   }
 
   clear(): void {
