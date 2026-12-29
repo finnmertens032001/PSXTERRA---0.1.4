@@ -153,6 +153,8 @@ export interface MapGenerationParams extends MapSliderParams {
   lat: number;
   lon: number;
   mapSizeKm: number;
+  /** Optional OSM-derived needleleaved forest share [0..1] (needleleaved=1, mixed=0.5, broadleaved=0). */
+  needleleavedShare?: number;
 }
 
 export interface Vec2 {

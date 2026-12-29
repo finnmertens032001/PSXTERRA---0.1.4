@@ -145,7 +145,7 @@ export class MapEditor2D {
     baseSnowLineM: 1800,
     seed: 0,
   };
-  private lastBiomePreview: { preview: MapPreviewData; lat: number; treeLineM: number } | null = null;
+  private lastBiomePreview: { preview: MapPreviewData; lat: number; treeLineM: number; lon?: number } | null = null;
   private viewMode: MapViewMode = 'relief';
   private innerSizeM = 7000;
 
@@ -277,6 +277,7 @@ export class MapEditor2D {
         this.lastBiomePreview.lat,
         this.lastBiomePreview.treeLineM,
         this.snowConfig,
+        this.lastBiomePreview.lon,
       );
     } else {
       this.snowOverlayCanvas = null;
@@ -436,8 +437,9 @@ export class MapEditor2D {
     lat: number,
     treeLineM: number,
     snowCfg?: { enabled: boolean; baseSnowLineM: number; seed: number },
+    lon?: number,
   ): void {
-    this.lastBiomePreview = { preview, lat, treeLineM };
+    this.lastBiomePreview = { preview, lat, treeLineM, lon };
     if (snowCfg) this.snowConfig = { ...snowCfg };
     this.snowOverlayCanvas = this.buildSnowOverlayCanvas(preview);
     this.waterOverlayCanvas = this.buildWaterOverlayCanvas(preview);
@@ -455,6 +457,7 @@ export class MapEditor2D {
         waterSdf: preview.waterSdf,
         waterSdfSize: preview.waterSdf ? preview.gridSize : undefined,
         lat,
+        lon,
         treeLineM,
         outSize: Math.min(128, preview.gridSize),
         sunnyGlades: preview.sunnyGlades,

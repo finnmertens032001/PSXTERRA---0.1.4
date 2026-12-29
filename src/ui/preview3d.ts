@@ -55,6 +55,7 @@ export class Preview3D {
   private lastPreviewData: MapPreviewData | null = null;
   private viewMode: 'relief' | 'biome' = 'relief';
   private biomeLat = 45;
+  private biomeLon = 0;
   private biomeTreeLineM = 1800;
   private snowConfig: { enabled: boolean; baseSnowLineM: number; seed: number } = {
     enabled: false,
@@ -262,8 +263,9 @@ export class Preview3D {
     this.resetCamera();
   }
 
-  setViewMode(mode: 'relief' | 'biome', lat?: number, treeLineM?: number): void {
+  setViewMode(mode: 'relief' | 'biome', lat?: number, treeLineM?: number, lon?: number): void {
     if (lat !== undefined) this.biomeLat = lat;
+    if (lon !== undefined) this.biomeLon = lon;
     if (treeLineM !== undefined) this.biomeTreeLineM = treeLineM;
     this.viewMode = mode;
     if (this.lastPreviewData) {
@@ -299,6 +301,7 @@ export class Preview3D {
               bankWeight: new Uint8Array(preview.bankWeight.length).map((_, i) => Math.round(clamp(preview.bankWeight[i], 0, 1) * 255)),
               activeWaterSurface: preview.waterSurface,
               lat: this.biomeLat,
+              lon: this.biomeLon,
               treeLineM: this.biomeTreeLineM,
               outSize: Math.min(128, preview.gridSize),
               sunnyGlades: preview.sunnyGlades,
@@ -456,8 +459,10 @@ export class Preview3D {
     lat?: number,
     treeLineM?: number,
     snowCfg?: { enabled: boolean; baseSnowLineM: number; seed: number },
+    lon?: number,
   ): void {
     if (lat !== undefined) this.biomeLat = lat;
+    if (lon !== undefined) this.biomeLon = lon;
     if (treeLineM !== undefined) this.biomeTreeLineM = treeLineM;
     if (snowCfg) this.snowConfig = { ...snowCfg };
     this.ensureTerrainMesh(preview.sizeM, preview.gridSize);

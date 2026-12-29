@@ -43,7 +43,7 @@ import {
 } from '../world/biomeEcology';
 import { evaluateSnowAt } from '../world/snowZones';
 import type { CanonicalFootstepMaterial } from '../audio/footsteps';
-import { lookupClimateWeights } from '../world/climate';
+import { isNeedleleavedOverrideActive, lookupClimateWeights } from '../world/climate';
 import {
   classifyTropicalZone,
   computeSeaOnlyDistanceField,
@@ -484,7 +484,7 @@ export class HeightfieldWorld {
     // strictly from oceanMask (inland lakes & rivers never get sea beaches or leaning palms!).
     const mapClimate = lookupClimateWeights(data.params.lat, data.params.lon);
     const tpRawW = lookupTropicalParadiseWeight(data.params.lat, data.params.lon);
-    const tpActiveW = isDryTropicalCoastBlocked(mapClimate) ? 0 : tpRawW;
+    const tpActiveW = isNeedleleavedOverrideActive() || isDryTropicalCoastBlocked(mapClimate) ? 0 : tpRawW;
     this.tropicalParadiseWeight = tpActiveW;
     this.tropicalVolcanicFactor = tpActiveW > 0.01 ? lookupTropicalVolcanicFactor(data.params.lat, data.params.lon) : 0;
     const tpSeed =

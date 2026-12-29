@@ -10,6 +10,7 @@
 import { clamp } from '../core/math';
 import type { DemTile, RgbaImage } from '../data/types';
 import { computeMapEcology, estimateTreeLineM } from '../world/biomeEcology';
+import { setActiveNeedleleavedShare } from '../world/climate';
 import { evaluateSnowAt, resolveMapSnowConfig } from '../world/snowZones';
 import { findMountainConiferGladeSites, findSunnyGladeSites } from '../world/sunnyGlade';
 import { buildForestFieldFromBiomeMaskPure } from './bakedForestBuilder';
@@ -331,6 +332,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
   try {
     if (req.type === 'initArea') {
       const { id, zoom, coarseZoom, coarseSpanM, params, demTiles, coarseDemTiles, imageryTiles } = req;
+      setActiveNeedleleavedShare(params.needleleavedShare ?? null);
       const sizeM = params.mapSizeKm * 1000;
       const halfM = sizeM * 0.5;
       const origin = createCenteredOrigin(params.lat, params.lon, zoom);
@@ -459,6 +461,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         ctx.postMessage({ id: req.id, type: 'error', error: 'No area loaded in worker' });
         return;
       }
+      setActiveNeedleleavedShare(cached.params.needleleavedShare ?? null);
       const preview = buildPreview(cached, req.sliders, req.waterEdits, req.riverOverrides, req.lakeOverrides);
       ctx.postMessage(
         { id: req.id, type: 'preview', preview, minElev: cached.minElev, maxElev: cached.maxElev },
@@ -482,6 +485,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         ctx.postMessage({ id: req.id, type: 'error', error: 'No area loaded in worker' });
         return;
       }
+      setActiveNeedleleavedShare(cached.params.needleleavedShare ?? null);
       const area = cached;
       const sliders = req.sliders;
       const waterEdits = req.waterEdits;

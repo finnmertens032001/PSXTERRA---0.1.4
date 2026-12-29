@@ -12,6 +12,7 @@ import { parseCoordinates } from '../core/geo';
 import { downloadSquareArea } from '../data/areaLoader';
 import { searchPlaceNominatim, type PlaceSearchResult } from '../data/nominatim';
 import { fetchOrchardsForArea, rasterizeOrchardsToMask } from '../data/orchardFetcher';
+import { fetchSiteNeedleleavedShare } from '../data/siteForest';
 import { saveMapToDb } from '../storage/mapStore';
 import {
   COLOR_TEMPLATE_SIZE,
@@ -32,7 +33,11 @@ import {
 } from '../terrain/mapTypes';
 import type { MapWorkerRequest, MapWorkerResponse } from '../terrain/mapWorker';
 import { computeBiomeSeed, estimateTreeLineM } from '../world/biomeEcology';
-import { lookupClimateWeights } from '../world/climate';
+import {
+  lookupClimateWeights,
+  NEEDLELEAVED_TEMPERATE_THRESHOLD,
+  setActiveNeedleleavedShare,
+} from '../world/climate';
 import { resolveMapSnowConfig, type SnowMode } from '../world/snowZones';
 import backdropUrl from '../assets/images/aqua_menu_backdrop_1798288813444.jpg';
 import { createAqAccordion, type AqAccordionHandle } from './accordion';
@@ -381,9 +386,9 @@ export class MapGeneratorScreen {
         this.editor2d?.setViewMode(this.viewMode);
         const treeLineM = estimateTreeLineM(this.currentLat);
         const snowCfg = this.getSnowPreviewConfig();
-        this.preview?.setViewMode(this.viewMode, this.currentLat, treeLineM);
+        this.preview?.setViewMode(this.viewMode, this.currentLat, treeLineM, this.currentLon);
         if (this.lastPreview) {
-          this.editor2d?.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg);
+          this.editor2d?.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg, this.currentLon);
         }
       },
     });
@@ -1737,8 +1742,8 @@ export class MapGeneratorScreen {
           this.syncOceanStatus();
           const treeLineM = estimateTreeLineM(this.currentLat);
           const snowCfg = this.getSnowPreviewConfig();
-          this.preview?.applyPreviewData(msg.preview, this.currentLat, treeLineM, snowCfg);
-          this.editor2d?.setBiomePreview(msg.preview, this.currentLat, treeLineM, snowCfg);
+          this.preview?.applyPreviewData(msg.preview, this.currentLat, treeLineM, snowCfg, this.currentLon);
+          this.editor2d?.setBiomePreview(msg.preview, this.currentLat, treeLineM, snowCfg, this.currentLon);
           this.editor2d?.setComputedWater(msg.preview.rivers, msg.preview.lakes ?? [], this.editMetas);
           const active = document.activeElement as HTMLInputElement | null;
           const draggingInspectorSlider =
@@ -1848,6 +1853,7 @@ export class MapGeneratorScreen {
     this.searchResultsEl.classList.add('hidden');
     this.cancelActiveWork();
     this.areaReady = false;
+    setActiveNeedleleavedShare(null);
 
     const ctrl = new AbortController();
     this.abortCtrl = ctrl;
@@ -1864,7 +1870,14 @@ export class MapGeneratorScreen {
       const orchardsPromise = needOrchards
         ? fetchOrchardsForArea(parsed.lat, parsed.lon, this.mapSizeKm * 1000, ctrl.signal, 4500).catch(() => [])
         : Promise.resolve([]);
-      const [area, orchards] = await Promise.all([
+      const needlePromise = fetchSiteNeedleleavedShare(
+        parsed.lat,
+        parsed.lon,
+        this.mapSizeKm * 1000,
+        ctrl.signal,
+        4500,
+      ).catch(() => null);
+      const [area, orchards, needleleavedShare] = await Promise.all([
         downloadSquareArea(
           parsed.lat,
           parsed.lon,
@@ -1874,10 +1887,17 @@ export class MapGeneratorScreen {
           ctrl.signal,
         ),
         orchardsPromise,
+        needlePromise,
       ]);
       if (ctrl.signal.aborted) return;
+      if (needleleavedShare !== null) {
+        params.needleleavedShare = needleleavedShare;
+      }
+      setActiveNeedleleavedShare(needleleavedShare);
+      const needleOverride =
+        needleleavedShare !== null && needleleavedShare >= NEEDLELEAVED_TEMPERATE_THRESHOLD;
       const orchardMask =
-        orchards.length > 0
+        !needleOverride && orchards.length > 0
           ? rasterizeOrchardsToMask(
               orchards,
               parsed.lat,
@@ -1988,10 +2008,10 @@ export class MapGeneratorScreen {
       const treeLineM = estimateTreeLineM(this.currentLat);
       this.syncSnowControls();
       const snowCfg = this.getSnowPreviewConfig();
-      this.preview?.applyPreviewData(res.preview, this.currentLat, treeLineM, snowCfg);
+      this.preview?.applyPreviewData(res.preview, this.currentLat, treeLineM, snowCfg, this.currentLon);
       this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       if (this.coarseRelief) this.editor2d?.setRelief(this.coarseRelief, this.mapSizeKm * 1000);
-      this.editor2d?.setBiomePreview(res.preview, this.currentLat, treeLineM, snowCfg);
+      this.editor2d?.setBiomePreview(res.preview, this.currentLat, treeLineM, snowCfg, this.currentLon);
       this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       this.editor2d?.setComputedWater(res.preview.rivers, res.preview.lakes ?? [], this.editMetas);
       this.syncOceanStatus();
@@ -2192,7 +2212,7 @@ export class MapGeneratorScreen {
     this.syncSnowControls();
     if (!this.preview) {
       this.preview = new Preview3D(this.previewHost);
-      if (this.lastPreview) this.preview.applyPreviewData(this.lastPreview, this.currentLat, treeLineM, snowCfg);
+      if (this.lastPreview) this.preview.applyPreviewData(this.lastPreview, this.currentLat, treeLineM, snowCfg, this.currentLon);
       else if (this.areaReady) this.requestLivePreview();
       if (this.lastBakedPreview) {
         this.preview.setBakedTrees(
@@ -2203,7 +2223,7 @@ export class MapGeneratorScreen {
           this.lastBakedPreview.removedTreeIds,
         );
       }
-      this.preview.setViewMode(this.viewMode, this.currentLat, treeLineM);
+      this.preview.setViewMode(this.viewMode, this.currentLat, treeLineM, this.currentLon);
     }
     if (!this.editor2d) {
       this.editor2d = new MapEditor2D(this.editor2dHost, {
@@ -2221,7 +2241,7 @@ export class MapGeneratorScreen {
       this.editor2d.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       if (this.lastPreview) {
-        this.editor2d.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg);
+        this.editor2d.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg, this.currentLon);
         this.editor2d.setComputedWater(this.lastPreview.rivers, this.lastPreview.lakes ?? [], this.editMetas);
       }
     }

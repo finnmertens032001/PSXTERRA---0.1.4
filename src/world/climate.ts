@@ -170,12 +170,42 @@ function boxInfluence(lat: number, lon: number, box: ClimateBox): number {
   return (box.strength ?? 1) * smoothstep01(1 - d / box.featherDeg);
 }
 
+export const NEEDLELEAVED_TEMPERATE_THRESHOLD = 0.6;
+
+let activeNeedleleavedShare: number | null = null;
+
+/**
+ * Sets (or clears with null/undefined) the OSM-derived needleleaved forest share [0..1]
+ * for the current map. When >= 0.6, Mediterranean, savanna, hot desert, and tropical
+ * vegetation weights are switched off in favor of temperate/conifer.
+ */
+export function setActiveNeedleleavedShare(share: number | null | undefined): void {
+  if (typeof share === 'number' && Number.isFinite(share)) {
+    activeNeedleleavedShare = Math.max(0, Math.min(1, share));
+  } else {
+    activeNeedleleavedShare = null;
+  }
+}
+
+/** Returns the currently active OSM needleleaved share override, or null when unset. */
+export function getActiveNeedleleavedShare(): number | null {
+  return activeNeedleleavedShare;
+}
+
+/** True when the active map's OSM needleleaved share meets or exceeds the temperate threshold. */
+export function isNeedleleavedOverrideActive(): boolean {
+  return (
+    activeNeedleleavedShare !== null &&
+    activeNeedleleavedShare >= NEEDLELEAVED_TEMPERATE_THRESHOLD
+  );
+}
+
 /**
  * Pure geographic Köppen-inspired climate weights at (lat, lon) before altitude adjustment.
  * Weights always sum to 1.0.
  */
 export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
-  if (!Number.isFinite(lat)) {
+  if (!Number.isFinite(lat) || isNeedleleavedOverrideActive()) {
     return {
       temperate: 1,
       mediterranean: 0,

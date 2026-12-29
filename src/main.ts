@@ -74,7 +74,13 @@ import {
   type BiomeTeleportId,
   type SunnyGladeSite,
 } from './world/sunnyGlade';
-import { dominantClimateKind, estimateClimateWeights, lookupClimateWeights } from './world/climate';
+import {
+  dominantClimateKind,
+  estimateClimateWeights,
+  isNeedleleavedOverrideActive,
+  lookupClimateWeights,
+  setActiveNeedleleavedShare,
+} from './world/climate';
 import {
   isDryTropicalCoastBlocked,
   lookupTropicalParadiseWeight,
@@ -1326,6 +1332,7 @@ function unloadActiveWorld(): void {
   currentMapData = null;
   currentMapMeta = null;
   savedSnapshot = null;
+  setActiveNeedleleavedShare(null);
   delete document.body.dataset.mode;
 }
 
@@ -1390,6 +1397,7 @@ function showScreen(next: AppScreen): void {
 function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): void {
   currentMapData = data;
   currentMapMeta = meta;
+  setActiveNeedleleavedShare(data.params.needleleavedShare ?? null);
   origin = createWorldOrigin(data.params.lat, data.params.lon, CONFIG.CHUNK_ZOOM);
 
   world.resetForOrigin();
@@ -1413,9 +1421,10 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   sharedUniforms.uSnowLineM.value = snowCfg.baseSnowLineM;
   sharedUniforms.uSnowSeed.value = mapSeed;
   const loadClimate = lookupClimateWeights(data.params.lat, data.params.lon);
-  const tpActive = isDryTropicalCoastBlocked(loadClimate)
-    ? 0
-    : lookupTropicalParadiseWeight(data.params.lat, data.params.lon);
+  const tpActive =
+    isNeedleleavedOverrideActive() || isDryTropicalCoastBlocked(loadClimate)
+      ? 0
+      : lookupTropicalParadiseWeight(data.params.lat, data.params.lon);
   sharedUniforms.uTropicalParadise.value = tpActive;
   sharedUniforms.uTropicalVolcanic.value =
     tpActive > 0.01 ? lookupTropicalVolcanicFactor(data.params.lat, data.params.lon) : 0;
