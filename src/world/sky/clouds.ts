@@ -29,15 +29,17 @@ import {
   CLOUD_LOD_IMPOSTOR_START_M,
   CLOUD_LOD_NEAR_END_M,
   CLOUD_QUALITY_PRESETS,
-  evaluateCloudImmersion,
-  evaluateCloudLifeState,
-  evaluateCloudWorldPos,
+  createCloudSimulation,
+  evaluateCloudImmersionFromSim,
+  evaluateLayerWindVec,
   resolveCloudQualityConfig,
   resolveCloudRegime,
+  stepCloudSimulation,
   type CloudImmersionState,
   type CloudQualityConfig,
   type CloudQualityOption,
   type CloudRegime,
+  type CloudSimState,
   type WorldCloudAnchor,
 } from './cloudSystem';
 import {
@@ -63,15 +65,15 @@ float bayer4(vec2 p) {
 `;
 
 const PUFF_VERT = /* glsl */ `
-attribute vec3 aAnchorBase;    // unwrapped world anchor (x, baseY + baseElev, z)
-attribute vec3 aLocalOffset;   // puff center relative to cloud center (life-scaled)
+attribute vec3 aAnchorBase;    // simulated world anchor (x, baseY + baseElev, z)
+attribute vec3 aLocalOffset;   // puff center relative to cloud center (life- & shear-scaled)
 attribute vec3 aMassExtent;    // cloud half-widths (rx, height, rz) for unified mass lighting
 attribute vec3 aPuffMeta;      // x: base radius, y: aspectY, z: base rotation (rad)
 attribute vec4 aPuffAnim;      // x: tile index (0..15), y: morph phase, z: lodRank (0..1), w: overlapRank (0..1)
-attribute vec2 aCloudMeta;     // x: windFactor, y: lifeScale
+attribute vec3 aCloudMeta;     // xy: live velocity (m/s), z: lifeScale
 
 uniform vec3 uCamPos;
-uniform vec2 uWindOffset;
+uniform float uSimDelta;
 uniform float uTime;
 uniform float uNearEnd;
 uniform float uImpostorStart;
@@ -87,7 +89,7 @@ varying float vFadeKeep;
 varying float vAltNorm;
 
 void main() {
-  vec2 drifted = aAnchorBase.xz + uWindOffset * aCloudMeta.x;
+  vec2 drifted = aAnchorBase.xz + aCloudMeta.xy * uSimDelta;
   vec2 wrappedXZ = mod(mod(drifted + uHalfDomain, uDomain) + uDomain, uDomain) - uHalfDomain;
   vec3 anchorWorld = vec3(wrappedXZ.x, aAnchorBase.y, wrappedXZ.y);
   vec3 puffCenter = anchorWorld + aLocalOffset;
@@ -101,7 +103,7 @@ void main() {
   float lodKeep = 1.0 - smoothstep(keepCut, keepCut + 0.16, aPuffAnim.z);
   float impFade = 1.0 - smoothstep(uImpostorStart, uNearEnd, distXZ);
 
-  float lifeVis = clamp(aCloudMeta.y, 0.0, 1.0);
+  float lifeVis = clamp(aCloudMeta.z, 0.0, 1.0);
   if (lodKeep * impFade * lifeVis < 0.015) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vAtlasUv = vec2(0.0);
@@ -733,15 +735,15 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
     const count = 12;
     for (let i = 0; i < count; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.45;
-      const d = Math.sqrt((i + 0.15) / count) * r * 0.66;
+      const d = Math.sqrt((i + 0.15) / count) * r * 0.72;
       pushPuff(
         Math.cos(a) * d,
-        h * (0.28 + hash1D(i, seed + 17) * 0.30),
-        Math.sin(a) * d * (0.72 + hash1D(i, seed + 23) * 0.24),
-        r * (0.48 + hash1D(i, seed + 31) * 0.14),
-        0.46 + hash1D(i, seed + 41) * 0.12,
+        h * (0.20 + hash1D(i, seed + 17) * 0.24),
+        Math.sin(a) * d * (0.68 + hash1D(i, seed + 23) * 0.22),
+        r * (0.50 + hash1D(i, seed + 31) * 0.14),
+        0.28 + hash1D(i, seed + 41) * 0.09,
         i, 53, i < 6 ? 0.05 + i * 0.05 : 0.40 + (i - 6) * 0.08,
-        4, 4, 0.14,
+        4, 4, 0.10,
       );
     }
     return puffs;
@@ -752,13 +754,13 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
     for (let i = 0; i < count; i++) {
       const frac = i / (count - 1) - 0.5;
       pushPuff(
-        frac * r * 0.88,
-        h * (0.34 + hash1D(i, seed + 19) * 0.28),
+        frac * r * 0.96,
+        h * (0.30 + hash1D(i, seed + 19) * 0.26),
         Math.sin(frac * 2.8 + hash1D(i, seed + 29) * 0.8) * r * 0.14,
-        r * (0.44 + hash1D(i, seed + 37) * 0.14),
-        0.34 + hash1D(i, seed + 43) * 0.12,
+        r * (0.46 + hash1D(i, seed + 37) * 0.14),
+        0.24 + hash1D(i, seed + 43) * 0.09,
         i, 67, i < 5 ? 0.05 + i * 0.06 : 0.40 + (i - 5) * 0.09,
-        8, 4, 0.12,
+        8, 4, 0.09,
       );
     }
     return puffs;
@@ -768,15 +770,15 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
     const count = 12;
     for (let i = 0; i < count; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 11) - 0.5) * 0.5;
-      const d = Math.sqrt((i + 0.15) / count) * r * 0.62;
+      const d = Math.sqrt((i + 0.15) / count) * r * 0.68;
       pushPuff(
         Math.cos(a) * d,
-        h * (0.24 + hash1D(i, seed + 19) * 0.34),
-        Math.sin(a) * d * (0.78 + hash1D(i, seed + 29) * 0.22),
-        r * (0.40 + hash1D(i, seed + 37) * 0.14),
-        0.54 + hash1D(i, seed + 43) * 0.14,
+        h * (0.20 + hash1D(i, seed + 19) * 0.28),
+        Math.sin(a) * d * (0.76 + hash1D(i, seed + 29) * 0.22),
+        r * (0.44 + hash1D(i, seed + 37) * 0.14),
+        0.34 + hash1D(i, seed + 43) * 0.10,
         i, 61, i < 6 ? 0.05 + i * 0.05 : 0.40 + (i - 6) * 0.08,
-        8, 4, 0.18,
+        8, 4, 0.12,
       );
     }
     return puffs;
@@ -786,146 +788,153 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
     const count = 16;
     for (let i = 0; i < count; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.48;
-      const d = Math.sqrt((i + 0.2) / count) * r * 0.64;
+      const d = Math.sqrt((i + 0.2) / count) * r * 0.70;
       pushPuff(
         Math.cos(a) * d,
-        h * (0.18 + hash1D(i, seed + 17) * 0.34),
-        Math.sin(a) * d * (0.76 + hash1D(i, seed + 23) * 0.24),
-        r * (0.46 + hash1D(i, seed + 31) * 0.16),
-        0.54 + hash1D(i, seed + 41) * 0.14,
+        h * (0.16 + hash1D(i, seed + 17) * 0.28),
+        Math.sin(a) * d * (0.74 + hash1D(i, seed + 23) * 0.22),
+        r * (0.48 + hash1D(i, seed + 31) * 0.16),
+        0.36 + hash1D(i, seed + 41) * 0.10,
         i, 71, i < 8 ? 0.04 + i * 0.045 : 0.42 + (i - 8) * 0.06,
-        4, 4, 0.16,
+        4, 4, 0.12,
       );
     }
     return puffs;
   }
 
   if (anchor.kind === 'cumulus_tower') {
-    const baseAspect = clamp((h * 0.28) / (r * 0.55), 0.62, 0.95);
-    for (let i = 0; i < 8; i++) {
+    // Broad flat-bottomed LCL base skirt — strictly wider than tall, never a standing snowman!
+    const baseAspect = clamp((h * 0.18) / (r * 0.65), 0.36, 0.52);
+    for (let i = 0; i < 9; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.45;
-      const d = Math.sqrt((i + 0.15) / 8) * r * 0.58;
+      const d = Math.sqrt((i + 0.15) / 9) * r * 0.72;
       pushPuff(
-        Math.cos(a) * d, h * (0.08 + hash1D(i, seed + 17) * 0.10), Math.sin(a) * d,
-        r * (0.50 + hash1D(i, seed + 31) * 0.14), baseAspect + (hash1D(i, seed + 41) - 0.5) * 0.10,
-        i, 83, i < 5 ? 0.04 + i * 0.05 : 0.44 + (i - 5) * 0.11,
-        4, 4, 0.16,
+        Math.cos(a) * d, h * (0.14 + hash1D(i, seed + 17) * 0.08), Math.sin(a) * d * 0.88,
+        r * (0.56 + hash1D(i, seed + 31) * 0.14), baseAspect + (hash1D(i, seed + 41) - 0.5) * 0.08,
+        i, 83, i < 5 ? 0.04 + i * 0.05 : 0.44 + (i - 5) * 0.10,
+        4, 4, 0.10,
       );
     }
-    const midAspect = clamp((h * 0.30) / (r * 0.50), 0.78, 1.18);
-    for (let i = 0; i < 12; i++) {
-      const t = i / 11;
+    // Wide tapering convective shoulders
+    const midAspect = clamp((h * 0.22) / (r * 0.58), 0.42, 0.58);
+    for (let i = 0; i < 11; i++) {
+      const t = i / 10;
       const a = i * 2.3999632 + 1.0 + (hash1D(i, seed + 109) - 0.5) * 0.55;
-      const d = r * (0.05 + hash1D(i, seed + 127) * (0.29 - t * 0.12));
+      const d = r * (0.10 + hash1D(i, seed + 127) * (0.48 - t * 0.18));
       pushPuff(
-        Math.cos(a) * d, h * (0.22 + t * 0.52), Math.sin(a) * d,
-        r * (0.48 - t * 0.05 + hash1D(i, seed + 149) * 0.10), midAspect + (hash1D(i, seed + 157) - 0.5) * 0.12,
-        i, 163, i < 6 ? 0.04 + (i / 6) * 0.26 : 0.36 + ((i - 6) / 6) * 0.34,
-        12, 4, 0.22,
+        Math.cos(a) * d, h * (0.28 + t * 0.38), Math.sin(a) * d * 0.90,
+        r * (0.52 - t * 0.06 + hash1D(i, seed + 149) * 0.12), midAspect + (hash1D(i, seed + 157) - 0.5) * 0.08,
+        i, 163, i < 6 ? 0.04 + (i / 6) * 0.26 : 0.36 + ((i - 6) / 5) * 0.34,
+        12, 4, 0.14,
       );
     }
+    // Multi-turret rounded cauliflower dome (asymmetrically offset, wider than tall)
     for (let i = 0; i < 8; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 223) - 0.5) * 0.5;
-      const d = Math.sqrt((i + 0.1) / 8) * r * 0.28;
+      const d = Math.sqrt((i + 0.1) / 8) * r * 0.36;
       pushPuff(
-        Math.cos(a) * d, h * (0.72 + (i / 8) * 0.18), Math.sin(a) * d,
-        r * (0.42 + (1 - i / 8) * 0.12), 0.78 + hash1D(i, seed + 281) * 0.18,
+        Math.cos(a) * d, h * (0.64 + (i / 8) * 0.18), Math.sin(a) * d * 0.88,
+        r * (0.44 + (1 - i / 8) * 0.12), 0.46 + hash1D(i, seed + 281) * 0.12,
         i, 293, i < 4 ? 0.06 + i * 0.07 : 0.42 + (i - 4) * 0.11,
-        0, 4, 0.24,
+        0, 4, 0.16,
       );
     }
     return puffs;
   }
 
   if (anchor.kind === 'cumulonimbus') {
-    const baseAspect = clamp((h * 0.20) / (r * 0.62), 0.58, 0.95);
+    // Massive dark flat rain-base
+    const baseAspect = clamp((h * 0.14) / (r * 0.72), 0.34, 0.48);
     for (let i = 0; i < 10; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.45;
-      const d = Math.sqrt((i + 0.15) / 10) * r * 0.66;
+      const d = Math.sqrt((i + 0.15) / 10) * r * 0.78;
       pushPuff(
-        Math.cos(a) * d, h * (0.05 + hash1D(i, seed + 17) * 0.09), Math.sin(a) * d,
-        r * (0.56 + hash1D(i, seed + 31) * 0.14), baseAspect + (hash1D(i, seed + 41) - 0.5) * 0.08,
+        Math.cos(a) * d, h * (0.10 + hash1D(i, seed + 17) * 0.08), Math.sin(a) * d * 0.90,
+        r * (0.62 + hash1D(i, seed + 31) * 0.14), baseAspect + (hash1D(i, seed + 41) - 0.5) * 0.06,
         i, 89, i < 6 ? 0.04 + i * 0.05 : 0.44 + (i - 6) * 0.08,
-        4, 4, 0.14,
+        4, 4, 0.10,
       );
     }
-    const coreAspect = clamp((h * 0.28) / (r * 0.58), 0.88, 1.28);
+    // Broad convective updraft core (horizontal layers, NO narrow tall ovals!)
+    const coreAspect = clamp((h * 0.22) / (r * 0.64), 0.42, 0.60);
     for (let i = 0; i < 12; i++) {
       const t = i / 11;
       const a = i * 2.3999632 + 0.8 + (hash1D(i, seed + 109) - 0.5) * 0.5;
-      const d = r * (0.04 + hash1D(i, seed + 127) * 0.24);
+      const d = r * (0.12 + hash1D(i, seed + 127) * 0.42);
       pushPuff(
-        Math.cos(a) * d, h * (0.16 + t * 0.58), Math.sin(a) * d,
-        r * (0.54 + hash1D(i, seed + 149) * 0.14), coreAspect + (hash1D(i, seed + 157) - 0.5) * 0.10,
+        Math.cos(a) * d, h * (0.24 + t * 0.46), Math.sin(a) * d * 0.90,
+        r * (0.58 + hash1D(i, seed + 149) * 0.14), coreAspect + (hash1D(i, seed + 157) - 0.5) * 0.08,
         i, 173, i < 6 ? 0.05 + (i / 6) * 0.25 : 0.36 + ((i - 6) / 6) * 0.34,
-        12, 4, 0.20,
+        12, 4, 0.12,
       );
     }
+    // Wide flat wind-sheared anvil outflow canopy
     for (let i = 0; i < 12; i++) {
       const a = i * 2.3999632 + (hash1D(i, seed + 251) - 0.5) * 0.45;
-      const d = Math.sqrt((i + 0.15) / 12) * r * 0.82;
+      const d = Math.sqrt((i + 0.15) / 12) * r * 0.96;
       pushPuff(
-        Math.cos(a) * d, h * (0.78 + hash1D(i, seed + 263) * 0.14), Math.sin(a) * d,
-        r * (0.54 + hash1D(i, seed + 271) * 0.16), 0.46 + hash1D(i, seed + 281) * 0.16,
+        Math.cos(a) * d, h * (0.76 + hash1D(i, seed + 263) * 0.12), Math.sin(a) * d * 0.88,
+        r * (0.60 + hash1D(i, seed + 271) * 0.18), 0.28 + hash1D(i, seed + 281) * 0.10,
         i, 307, i < 6 ? 0.05 + i * 0.05 : 0.42 + (i - 6) * 0.08,
-        8, 8, 0.12,
+        8, 8, 0.09,
       );
     }
     return puffs;
   }
 
-  // Fair-weather cumulus (uses tiles 0..3 & 12..15)
+  // Fair-weather cumulus: crisp flat condensation base + wide billowing crown
   for (let i = 0; i < 8; i++) {
     const a = i * 2.3999632 + (hash1D(i, seed + 7) - 0.5) * 0.48;
-    const d = Math.sqrt((i + 0.18) / 8) * r * 0.60;
+    const d = Math.sqrt((i + 0.18) / 8) * r * 0.70;
     pushPuff(
       Math.cos(a) * d,
-      h * (0.10 + hash1D(i, seed + 17) * 0.12),
-      Math.sin(a) * d * (0.82 + hash1D(i, seed + 23) * 0.20),
-      r * (0.46 + hash1D(i, seed + 31) * 0.14),
-      0.62 + hash1D(i, seed + 41) * 0.14,
+      h * (0.18 + hash1D(i, seed + 17) * 0.10),
+      Math.sin(a) * d * (0.78 + hash1D(i, seed + 23) * 0.20),
+      r * (0.50 + hash1D(i, seed + 31) * 0.14),
+      0.38 + hash1D(i, seed + 41) * 0.10,
       i, 53, i < 5 ? 0.05 + i * 0.06 : 0.44 + (i - 5) * 0.11,
-      0, 4, 0.16,
+      0, 4, 0.10,
     );
   }
   for (let i = 0; i < 8; i++) {
     const a = i * 2.3999632 + 1.15 + (hash1D(i, seed + 109) - 0.5) * 0.5;
-    const d = Math.sqrt((i + 0.15) / 8) * r * 0.44;
+    const d = Math.sqrt((i + 0.15) / 8) * r * 0.48;
     pushPuff(
       Math.cos(a) * d,
-      h * (0.32 + hash1D(i, seed + 127) * 0.24),
-      Math.sin(a) * d * (0.80 + hash1D(i, seed + 137) * 0.20),
-      r * (0.46 + hash1D(i, seed + 149) * 0.12),
-      0.76 + hash1D(i, seed + 157) * 0.18,
+      h * (0.36 + hash1D(i, seed + 127) * 0.20),
+      Math.sin(a) * d * (0.78 + hash1D(i, seed + 137) * 0.18),
+      r * (0.48 + hash1D(i, seed + 149) * 0.12),
+      0.44 + hash1D(i, seed + 157) * 0.12,
       i, 173, i < 4 ? 0.04 + i * 0.07 : 0.42 + (i - 4) * 0.11,
-      12, 4, 0.24,
+      12, 4, 0.14,
     );
   }
   for (let i = 0; i < 6; i++) {
     const t = i < 3 ? 0 : 1;
     const ta = t * 2.2 + hash1D(t, seed + 223) * 0.9;
-    const td = r * (0.08 + hash1D(t, seed + 229) * 0.16);
+    const td = r * (0.08 + hash1D(t, seed + 229) * 0.18);
     const a = hash1D(i, seed + 251) * Math.PI * 2;
-    const d = hash1D(i, seed + 263) * r * 0.16;
+    const d = hash1D(i, seed + 263) * r * 0.18;
     pushPuff(
       Math.cos(ta) * td + Math.cos(a) * d,
-      h * (0.58 + (i % 3) * (t === 0 ? 0.12 : 0.10)),
+      h * (0.56 + (i % 3) * (t === 0 ? 0.10 : 0.09)),
       Math.sin(ta) * td + Math.sin(a) * d,
-      r * (0.38 + (1 - (i % 3) / 3) * 0.10),
-      0.80 + hash1D(i, seed + 281) * 0.18,
+      r * (0.40 + (1 - (i % 3) / 3) * 0.10),
+      0.48 + hash1D(i, seed + 281) * 0.12,
       i, 307, i % 3 === 0 ? 0.06 + t * 0.1 : 0.44 + (i - 1) * 0.09,
-      0, 4, 0.26,
+      0, 4, 0.16,
     );
   }
   return puffs;
 }
 
 function buildCrossImpostorGeometry(): THREE.BufferGeometry {
+  // Bottom edge sits strictly at y = 0 (flat LCL base) so impostors never hang below cloud base
   const a = new THREE.PlaneGeometry(2, 1);
-  a.translate(0, 0.42, 0);
+  a.translate(0, 0.5, 0);
   const b = new THREE.PlaneGeometry(2, 1);
   b.rotateY(Math.PI * 0.5);
-  b.translate(0, 0.42, 0);
+  b.translate(0, 0.5, 0);
 
   const posA = a.getAttribute('position');
   const posB = b.getAttribute('position');
@@ -993,8 +1002,9 @@ export class CloudLayers {
   private readonly wispTex: THREE.DataTexture;
 
   private readonly anchors: WorldCloudAnchor[];
+  private readonly cloudSim: CloudSimState;
   private readonly anchorPuffs: SmokePuffInstance[][];
-  private readonly activeSortBuf: Array<{ idx: number; distSq: number; lifeScale: number; lifeHeight: number }> = [];
+  private readonly activeSortBuf: Array<{ idx: number; distSq: number; lifeScale: number; lifeHeight: number; radiusRatio: number }> = [];
   private readonly anchorBaseAttr: THREE.InstancedBufferAttribute;
   private readonly localOffsetAttr: THREE.InstancedBufferAttribute;
   private readonly massExtentAttr: THREE.InstancedBufferAttribute;
@@ -1033,12 +1043,17 @@ export class CloudLayers {
 
   private simTime = 0;
   private lastMatrixUpdateT = -Infinity;
+  private lastSimSyncTime = 0;
   private lastPuffCamX = Infinity;
   private lastPuffCamZ = Infinity;
   private lastBaseElev = Infinity;
   private lastCoverage = -1;
   private lastLightUpdateT = -Infinity;
   private readonly distantDir = new THREE.Vector2(0.8, -0.6);
+  private readonly deckDrift = new THREE.Vector2(0, 0);
+  private readonly altoDrift = new THREE.Vector2(0.19, 0.43);
+  private readonly cirrusLowDrift = new THREE.Vector2(0, 0);
+  private readonly cirrusHighDrift = new THREE.Vector2(0.37, 0.53);
 
   private smoothedLight: CloudLightingPalette;
   private targetLight: CloudLightingPalette;
@@ -1065,6 +1080,7 @@ export class CloudLayers {
 
     const layout = buildWorldCloudLayout(4111);
     this.anchors = layout.anchors;
+    this.cloudSim = createCloudSimulation(layout, 4111);
     this.anchorPuffs = this.anchors.map((a) => buildCloudSmokePuffs(a));
 
     const initCel: CelestialState = {
@@ -1086,7 +1102,7 @@ export class CloudLayers {
     this.massExtentAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 3), 3);
     this.puffMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 3), 3);
     this.puffAnimAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 4), 4);
-    this.cloudMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 2), 2);
+    this.cloudMetaAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_ACTIVE_PUFFS * 3), 3);
     this.anchorBaseAttr.setUsage(THREE.DynamicDrawUsage);
     this.localOffsetAttr.setUsage(THREE.DynamicDrawUsage);
     this.massExtentAttr.setUsage(THREE.DynamicDrawUsage);
@@ -1118,7 +1134,7 @@ export class CloudLayers {
         uTwilightFactor: { value: 0 },
         uFogColor: { value: new THREE.Color(0xb8d4ea) },
         uCamPos: { value: new THREE.Vector3() },
-        uWindOffset: { value: new THREE.Vector2() },
+        uSimDelta: { value: 0 },
         uTime: { value: 0 },
         uNearEnd: { value: CLOUD_LOD_NEAR_END_M },
         uImpostorStart: { value: CLOUD_LOD_IMPOSTOR_START_M },
@@ -1454,7 +1470,7 @@ export class CloudLayers {
   }
 
   private updateMatrices(
-    weather: WeatherState,
+    _weather: WeatherState,
     baseElevM: number,
     regime: CloudRegime,
     cameraPos: THREE.Vector3,
@@ -1466,9 +1482,9 @@ export class CloudLayers {
 
     for (let i = 0; i < this.anchors.length; i++) {
       const anchor = this.anchors[i];
+      const body = this.cloudSim.bodies[i];
       const kindW = regime.weights[anchor.kind];
-      const life = evaluateCloudLifeState(anchor, this.simTime);
-      if (kindW < anchor.appearThreshold || !life.active) {
+      if (!body || kindW < anchor.appearThreshold || !body.active || body.lifeScale <= 0.015) {
         _scale.set(0, 0, 0);
         _pos.set(0, -10000, 0);
         _quat.identity();
@@ -1477,36 +1493,48 @@ export class CloudLayers {
         continue;
       }
 
-      const w = evaluateCloudWorldPos(anchor, weather.cloudOffsetX, weather.cloudOffsetZ, baseElevM, CLOUD_DOMAIN_M);
-      const h = Math.max(120, anchor.topY - anchor.baseY) * life.heightScale;
+      const radiusRatio = clamp(body.radiusM / Math.max(1, body.baseRadiusM), 0.28, 1.58);
+      const rawH = Math.max(120, body.topY - body.baseY) * body.heightScale;
+      const halfW = body.radiusM * anchor.stretchX * 1.18 * body.lifeScale;
+      const halfD = body.radiusM * anchor.stretchZ * 1.18 * body.lifeScale;
+      // Enforce natural horizontal proportions on distant impostors (no vertical standing columns!)
+      const maxAspectH =
+        anchor.kind === 'cumulonimbus' || anchor.kind === 'cumulus_tower'
+          ? 1.48
+          : anchor.kind === 'cumulus'
+            ? 0.92
+            : 0.62;
+      const impH = Math.min(rawH * 1.05, Math.max(halfW, halfD) * maxAspectH);
+      // Slight gentle wind-aligned orientation if cloud is strongly sheared or elongated
+      const shearYaw =
+        Math.hypot(body.shearX, body.shearZ) > 20
+          ? Math.atan2(body.shearZ, body.shearX)
+          : anchor.yaw;
 
-      _pos.set(w.x, w.y, w.z);
-      _euler.set(0, anchor.yaw, 0);
+      _pos.set(body.x, baseElevM + body.baseY, body.z);
+      _euler.set(0, anchor.kind === 'cumulonimbus' ? shearYaw : anchor.yaw, 0);
       _quat.setFromEuler(_euler);
-      _scale.set(
-        anchor.radiusM * anchor.stretchX * 1.15 * life.scale,
-        h * 1.08,
-        anchor.radiusM * anchor.stretchZ * 1.15 * life.scale,
-      );
+      _scale.set(halfW, Math.max(90, impH), halfD);
       _mat4.compose(_pos, _quat, _scale);
       this.impostorMesh.setMatrixAt(i, _mat4);
 
       if (budget > 0) {
-        let dx = w.x - cameraPos.x;
-        let dz = w.z - cameraPos.z;
+        let dx = body.x - cameraPos.x;
+        let dz = body.z - cameraPos.z;
         if (dx > half) dx -= CLOUD_DOMAIN_M;
         else if (dx < -half) dx += CLOUD_DOMAIN_M;
         if (dz > half) dz -= CLOUD_DOMAIN_M;
         else if (dz < -half) dz += CLOUD_DOMAIN_M;
-        const limit = nearCutoff + anchor.radiusM * Math.max(anchor.stretchX, anchor.stretchZ);
+        const limit = nearCutoff + body.radiusM * Math.max(anchor.stretchX, anchor.stretchZ);
         if (Math.abs(dx) <= limit && Math.abs(dz) <= limit) {
           const distSq = dx * dx + dz * dz;
           if (distSq <= limit * limit) {
             this.activeSortBuf.push({
               idx: i,
               distSq,
-              lifeScale: life.scale,
-              lifeHeight: life.heightScale,
+              lifeScale: body.lifeScale,
+              lifeHeight: body.heightScale,
+              radiusRatio,
             });
           }
         }
@@ -1527,39 +1555,45 @@ export class CloudLayers {
     for (let c = 0; c < this.activeSortBuf.length && write < budget; c++) {
       const entry = this.activeSortBuf[c];
       const anchor = this.anchors[entry.idx];
+      const body = this.cloudSim.bodies[entry.idx];
       const puffs = this.anchorPuffs[entry.idx];
-      const cloudH = Math.max(140, anchor.topY - anchor.baseY) * entry.lifeHeight;
-      const radX = anchor.radiusM * anchor.stretchX * entry.lifeScale;
-      const radZ = anchor.radiusM * anchor.stretchZ * entry.lifeScale;
-      const baseY = baseElevM + anchor.baseY;
+      const anchorH = Math.max(140, anchor.topY - anchor.baseY);
+      const cloudH = Math.max(140, body.topY - body.baseY) * entry.lifeHeight;
+      const radX = body.radiusM * anchor.stretchX * entry.lifeScale;
+      const radZ = body.radiusM * anchor.stretchZ * entry.lifeScale;
+      const sizeMul = entry.lifeScale * entry.radiusRatio;
+      const baseY = baseElevM + body.baseY;
       const cy = Math.cos(anchor.yaw);
       const sy = Math.sin(anchor.yaw);
 
       for (let p = 0; p < puffs.length && write < budget; p++) {
         const pf = puffs[p];
-        const rx = pf.ox * entry.lifeScale;
-        const rz = pf.oz * entry.lifeScale;
+        const rx = pf.ox * sizeMul;
+        const rz = pf.oz * sizeMul;
+        // Apply realistic wind-shear tilt increasing smoothly with height above flat LCL base
+        const hFrac = clamp(pf.oy / anchorH, 0, 1);
+        const shearW = hFrac * hFrac;
         const i3 = write * 3;
         const i4 = write * 4;
-        const i2 = write * 2;
-        aBase[i3] = anchor.x;
+        aBase[i3] = body.x;
         aBase[i3 + 1] = baseY;
-        aBase[i3 + 2] = anchor.z;
-        aOff[i3] = rx * cy - rz * sy;
-        aOff[i3 + 1] = pf.oy * entry.lifeHeight;
-        aOff[i3 + 2] = rx * sy + rz * cy;
+        aBase[i3 + 2] = body.z;
+        aOff[i3] = (rx * cy - rz * sy) + body.shearX * shearW;
+        aOff[i3 + 1] = pf.oy * (cloudH / anchorH);
+        aOff[i3 + 2] = (rx * sy + rz * cy) + body.shearZ * shearW;
         aExt[i3] = Math.max(1, radX);
         aExt[i3 + 1] = cloudH;
         aExt[i3 + 2] = Math.max(1, radZ);
-        aMeta[i3] = pf.size * entry.lifeScale;
+        aMeta[i3] = pf.size * sizeMul;
         aMeta[i3 + 1] = pf.aspectY;
         aMeta[i3 + 2] = pf.rot;
         aAnim[i4] = pf.tileIdx;
         aAnim[i4 + 1] = pf.morphPhase;
         aAnim[i4 + 2] = pf.lodRank;
         aAnim[i4 + 3] = pf.overlapRank;
-        aCloud[i2] = anchor.windFactor;
-        aCloud[i2 + 1] = entry.lifeScale;
+        aCloud[i3] = body.vx;
+        aCloud[i3 + 1] = body.vz;
+        aCloud[i3 + 2] = entry.lifeScale;
         write++;
       }
     }
@@ -1661,15 +1695,45 @@ export class CloudLayers {
       twilight?.cloudShapes,
     );
 
+    const baseWindSpeed = 18 * Math.max(0.25, weather.windSpeed);
+    const baseWindX = weather.windDirX * baseWindSpeed;
+    const baseWindZ = weather.windDirZ * baseWindSpeed;
+    if (dt > 0 && dt < 0.5) {
+      stepCloudSimulation(
+        this.cloudSim,
+        this.anchors,
+        dt,
+        baseWindX,
+        baseWindZ,
+        weather.cloudCoverage,
+        this.lastRegime,
+        CLOUD_DOMAIN_M,
+      );
+      // Integrate Ekman-veered wind offsets for each stratified sheet layer
+      const wDeck = evaluateLayerWindVec(baseWindX, baseWindZ, 1900, this.simTime);
+      const wAlto = evaluateLayerWindVec(baseWindX, baseWindZ, 4250, this.simTime);
+      const wCirLow = evaluateLayerWindVec(baseWindX, baseWindZ, 6800, this.simTime);
+      const wCirHigh = evaluateLayerWindVec(baseWindX, baseWindZ, 8800, this.simTime);
+      this.deckDrift.x = (this.deckDrift.x + wDeck.vx * dt * 0.000064) % 1;
+      this.deckDrift.y = (this.deckDrift.y + wDeck.vz * dt * 0.000064) % 1;
+      this.altoDrift.x = (this.altoDrift.x + wAlto.vx * dt * 0.000084) % 1;
+      this.altoDrift.y = (this.altoDrift.y + wAlto.vz * dt * 0.000084) % 1;
+      this.cirrusLowDrift.x = (this.cirrusLowDrift.x + wCirLow.vx * dt * 0.000072) % 1;
+      this.cirrusLowDrift.y = (this.cirrusLowDrift.y + wCirLow.vz * dt * 0.000072) % 1;
+      this.cirrusHighDrift.x = (this.cirrusHighDrift.x + wCirHigh.vx * dt * 0.000048) % 1;
+      this.cirrusHighDrift.y = (this.cirrusHighDrift.y + wCirHigh.vz * dt * 0.000048) % 1;
+    }
+
     const camMoved = Math.hypot(cameraPos.x - this.lastPuffCamX, cameraPos.z - this.lastPuffCamZ);
     const needsMatrix =
-      this.simTime - this.lastMatrixUpdateT > 0.55 ||
+      this.simTime - this.lastMatrixUpdateT > 0.35 ||
       camMoved > 220 ||
       Math.abs(baseElevM - this.lastBaseElev) > 1.0 ||
       Math.abs(weather.cloudCoverage - this.lastCoverage) > 0.012;
     if (needsMatrix) {
       this.updateMatrices(weather, baseElevM, this.lastRegime, cameraPos);
       this.lastMatrixUpdateT = this.simTime;
+      this.lastSimSyncTime = this.simTime;
       this.lastPuffCamX = cameraPos.x;
       this.lastPuffCamZ = cameraPos.z;
       this.lastBaseElev = baseElevM;
@@ -1712,14 +1776,12 @@ export class CloudLayers {
     this.smoothedLight = lerpCloudLighting(this.smoothedLight, this.targetLight, smoothAlpha);
     const L = this.smoothedLight;
 
-    this.lastImmersion = evaluateCloudImmersion(
+    this.lastImmersion = evaluateCloudImmersionFromSim(
       cameraPos,
+      this.cloudSim,
       this.anchors,
-      weather.cloudOffsetX,
-      weather.cloudOffsetZ,
       baseElevM,
       this.lastRegime,
-      this.simTime,
       CLOUD_DOMAIN_M,
     );
 
@@ -1739,7 +1801,7 @@ export class CloudLayers {
     pu.uTwilightFactor.value = L.twilightFactor;
     pu.uFogColor.value.setRGB(L.horizon.r, L.horizon.g, L.horizon.b);
     pu.uCamPos.value.copy(cameraPos);
-    pu.uWindOffset.value.set(weather.cloudOffsetX, weather.cloudOffsetZ);
+    pu.uSimDelta.value = Math.max(0, this.simTime - this.lastSimSyncTime);
     pu.uTime.value = this.simTime;
     pu.uKeepRatio.value = Math.max(0.52, this.qualityCfg.puffDetailRatio);
     pu.uDistantStormAmt.value = distantBankAmt;
@@ -1783,10 +1845,7 @@ export class CloudLayers {
     const isAbove = cameraPos.y > baseElevM + 1950 ? 1 : 0;
     const deckOp = Math.max(deckOpFromAbove, deckOpFromBelow * (1 - isAbove * 0.25));
     const du = this.deckMat.uniforms;
-    du.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000064 * 0.92) % 1,
-      (weather.cloudOffsetZ * 0.000064 * 0.92) % 1,
-    );
+    du.uWindOffset.value.copy(this.deckDrift);
     du.uCoverage.value = clamp(
       lerp(weather.cloudCoverage * 0.9 + this.lastImmersion.seaAboveFactor * 0.16 + deckTwilightBoost * 0.35, 1.0, overcastAmt),
       0,
@@ -1819,10 +1878,7 @@ export class CloudLayers {
     const altoCov = clamp(this.lastRegime.weights.altocumulus * 0.78 + mackW * 0.24, 0, 0.90);
     const altoOp = clamp((0.20 + mackW * 0.44 + lentW * 0.22) * (0.55 + L.twilightFactor * 0.55), 0, 0.72) * cirrusVis;
     const au = this.altoDeckMat.uniforms;
-    au.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000084 * 1.15 + 0.19) % 1,
-      (weather.cloudOffsetZ * 0.000084 * 1.15 + 0.43) % 1,
-    );
+    au.uWindOffset.value.copy(this.altoDrift);
     au.uCoverage.value = altoCov;
     au.uOpacity.value = altoOp;
     au.uChannelWeights.value.set(0.14, 0.25 + mackW * 0.95, 0.18 + lentW * 0.65);
@@ -1839,10 +1895,7 @@ export class CloudLayers {
     const cirrusW = this.lastRegime.weights.cirrus;
     const sweepW = shapes ? shapes.sweepingCirrus : 0.55;
     const cLow = this.cirrusLowMat.uniforms;
-    cLow.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000072 * 1.35) % 1,
-      (weather.cloudOffsetZ * 0.000072 * 1.35) % 1,
-    );
+    cLow.uWindOffset.value.copy(this.cirrusLowDrift);
     cLow.uCoverage.value = Math.min(0.88, cirrusW * 0.95 + 0.08);
     cLow.uOpacity.value = clamp(0.42 + sweepW * 0.24, 0.28, 0.68) * cirrusVis;
     cLow.uChannelWeights.value.set(0.40 + sweepW * 0.75, 0.15 + mackW * 0.35, 0.18 + lentW * 0.45);
@@ -1856,10 +1909,7 @@ export class CloudLayers {
     cLow.uCamPos.value.copy(cameraPos);
 
     const cHigh = this.cirrusHighMat.uniforms;
-    cHigh.uWindOffset.value.set(
-      (weather.cloudOffsetX * 0.000048 * 1.65 + 0.37) % 1,
-      (weather.cloudOffsetZ * 0.000048 * 1.65 + 0.53) % 1,
-    );
+    cHigh.uWindOffset.value.copy(this.cirrusHighDrift);
     cHigh.uCoverage.value = Math.min(0.82, cirrusW * 0.88 + 0.06);
     cHigh.uOpacity.value = clamp(0.34 + lentW * 0.26, 0.24, 0.62) * cirrusVis;
     cHigh.uChannelWeights.value.set(0.35 + sweepW * 0.55, 0.10 + mackW * 0.25, 0.30 + lentW * 0.75);

@@ -20,6 +20,9 @@ import {
   FOREST_TYPE_MEDITERRANEAN,
   FOREST_TYPE_MOUNTAIN_CONIFER,
   FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_OPEN_DECIDUOUS,
+  FOREST_TYPE_OPEN_PINE,
+  FOREST_TYPE_OPEN_SPRUCE,
   FOREST_TYPE_ORANGE_GROVE,
   FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_PINE_HEATH,
@@ -28,6 +31,7 @@ import {
   FOREST_TYPE_SAVANNA,
   FOREST_TYPE_WETLAND,
   FOREST_WEIGHT_COUNT,
+  isOpenWoodlandForestType,
   pickWeightedForestType,
 } from '../world/biomeEcology';
 import {
@@ -574,6 +578,7 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       let sampleSpecies: ForestSpeciesCode = SPECIES_NONE;
       let sampleHeightM = 18;
       let sampleWeights: ArrayLike<number> | undefined;
+      let sampleForestType = 0;
       let insideGladeRing = false;
 
       const hasWarmGladeBlock = (tw: Float32Array): boolean =>
@@ -694,15 +699,29 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         sampleSpecies = base.species;
         sampleHeightM = base.heightM;
         sampleWeights = base.typeWeights;
+        sampleForestType = base.forestType ?? 0;
       }
 
       if (sampleSpecies === SPECIES_NONE || sampleDensity < 0.012) continue;
+
+      const inOpenWoodland = !insideGladeRing && isOpenWoodlandForestType(sampleForestType);
 
       // Organic sub-stand density variation (breathing gaps & dense mature groves)
       const groveNoise = fbm2D(wx * 0.0085, wz * 0.0085, 2, seed + 7127);
       const regrowthNoise = fbm2D(wx * 0.022, wz * 0.022, 2, seed + 9203);
       let effectiveDensity = sampleDensity;
-      if (!insideGladeRing && sampleDensity > 0.42) {
+      if (inOpenWoodland) {
+        // Spacious mature woodland: irregular small groups alternating with walking corridors & campsite openings
+        const corridorMod = regrowthNoise < 0.28 ? 0.42 : regrowthNoise > 0.74 ? 1.16 : 0.90;
+        const groupMod = 0.76 + groveNoise * 0.42;
+        const owCap =
+          sampleForestType === FOREST_TYPE_OPEN_PINE
+            ? 0.50
+            : sampleForestType === FOREST_TYPE_OPEN_SPRUCE
+              ? 0.56
+              : 0.54;
+        effectiveDensity = clamp(sampleDensity * corridorMod * groupMod, 0.06, owCap);
+      } else if (!insideGladeRing && sampleDensity > 0.42) {
         const gapMod = regrowthNoise < 0.24 ? 0.54 : regrowthNoise > 0.72 ? 1.12 : 1.0;
         const standMod = 0.84 + groveNoise * 0.30;
         effectiveDensity = clamp(sampleDensity * gapMod * standMod, 0.08, 0.98);
@@ -710,8 +729,15 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
 
       // Deterministic placement roll matching natural sparse-edge -> thick-core curve
       const keepRoll = hashGrid01(gx, gz, seed ^ 0x9e3779b1);
-      const prob = clamp(Math.pow(effectiveDensity, 1.18) * 0.96, 0, 0.96);
+      const prob = inOpenWoodland
+        ? clamp(Math.pow(effectiveDensity, 1.16) * 0.88, 0, 0.62)
+        : clamp(Math.pow(effectiveDensity, 1.18) * 0.96, 0, 0.96);
       if (keepRoll > prob) continue;
+
+      // Avoid cramped trunk pairs inside Open Woodland while preserving natural irregular groups
+      if (inOpenWoodland && hashGrid01(Math.floor(gx * 0.5), Math.floor(gz * 0.5), seed ^ 0x51e7a3b3) < 0.18) {
+        if ((gx & 1) === 1 && (gz & 1) === 1) continue;
+      }
 
       // Independent deterministic hash channels (prevents autumn/dead/pine coupling bugs)
       const id = (rowIdBase + gx + 1) >>> 0;
@@ -722,8 +748,13 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
 
       // Coherent grove-scale age & regrowth bias (younger stands in regrowth pockets & edges)
       const isRegrowthPatch = !insideGladeRing && regrowthNoise < 0.30 && sampleDensity < 0.86;
-      const standAgeBias =
-        sampleDensity < 0.36
+      const standAgeBias = inOpenWoodland
+        ? varB < 0.16
+          ? -0.10 // keep occasional younger trees for natural age structure
+          : sampleDensity < 0.22
+            ? -0.06
+            : 0.20 // mature old woodland body
+        : sampleDensity < 0.36
           ? -0.22 // edges skew younger
           : isRegrowthPatch
             ? -0.26
@@ -734,7 +765,28 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
       let instSpecies: ForestSpeciesCode = sampleSpecies;
       // Gradual 100-200 m biome-to-biome species mixing from shared 7-channel weights + sub-stand groves
       let inMtnConiferStand = insideMtnGladeRing;
-      if (!insideGladeRing && sampleWeights) {
+      if (inOpenWoodland) {
+        // Keep each Open Woodland variant ecologically pure so 15-channel typeWeights cannot turn it back into dense mixed forest
+        if (sampleForestType === FOREST_TYPE_OPEN_DECIDUOUS) {
+          if (groveNoise < 0.36) {
+            instSpecies = varC > 0.34 ? SPECIES_BEECH : varC > 0.14 ? SPECIES_MAPLE : SPECIES_BROADLEAF;
+          } else if (groveNoise > 0.72) {
+            instSpecies = varC > 0.56 ? SPECIES_BROADLEAF : varC > 0.26 ? SPECIES_MAPLE : SPECIES_BIRCH;
+          } else {
+            instSpecies = varC > 0.86 ? SPECIES_BIRCH : varC > 0.78 ? SPECIES_ASPEN : varC > 0.62 ? SPECIES_MAPLE : varC > 0.34 ? SPECIES_BROADLEAF : SPECIES_BEECH;
+          }
+        } else if (sampleForestType === FOREST_TYPE_OPEN_SPRUCE) {
+          if (groveNoise > 0.76 && varC > 0.42) instSpecies = SPECIES_LARCH;
+          else if (varC > 0.94) instSpecies = SPECIES_BIRCH;
+          else if (varC > 0.88) instSpecies = SPECIES_PINE;
+          else instSpecies = SPECIES_CONIFER;
+        } else {
+          // OPEN_PINE: tall mature Scots pine dominant, rare larch & birch
+          if (groveNoise > 0.76 && varC > 0.52) instSpecies = SPECIES_LARCH;
+          else if (varC > 0.92) instSpecies = SPECIES_BIRCH;
+          else instSpecies = SPECIES_PINE;
+        }
+      } else if (!insideGladeRing && sampleWeights) {
         const varT = hashId01(id, seed ^ 0x3b8f2d11);
         const warmSum =
           (sampleWeights[8] ?? 0) +
@@ -905,6 +957,7 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         (regionalIdentity.dominantId !== 'temperate_default' || cellAltRatio > 0.30) &&
         !insideGladeRing &&
         !inMtnConiferStand &&
+        !inOpenWoodland &&
         !isMediterraneanSpecies(instSpecies) &&
         !isWarmBiomeSpecies(instSpecies) &&
         instSpecies !== SPECIES_DWARF_PINE &&
@@ -984,6 +1037,23 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
         if (!insideGladeRing && sampleDensity > 0.30 && varD < 0.028) {
           instSpecies = SPECIES_MTN_DEAD_CONIFER;
         }
+      } else if (inOpenWoodland) {
+        // Stately mature woodland character: low deadwood ratio, occasional veteran oaks in deciduous stands
+        const deadChance = sampleDensity > 0.32 ? 0.020 : 0.008;
+        if (varD < deadChance && sampleDensity > 0.18) {
+          instSpecies = SPECIES_DEAD_TREE;
+        } else if (
+          sampleForestType === FOREST_TYPE_OPEN_DECIDUOUS &&
+          varB > 0.70 &&
+          (instSpecies === SPECIES_BROADLEAF || instSpecies === SPECIES_BEECH) &&
+          varD > 0.90
+        ) {
+          instSpecies = SPECIES_OLD_OAK;
+        } else if (sampleForestType === FOREST_TYPE_OPEN_DECIDUOUS && instSpecies === SPECIES_BROADLEAF && varD > 0.78) {
+          instSpecies = SPECIES_AUTUMN_BROADLEAF;
+        } else if (sampleForestType === FOREST_TYPE_OPEN_DECIDUOUS && instSpecies === SPECIES_MAPLE && varD > 0.74) {
+          instSpecies = SPECIES_AUTUMN_BROADLEAF;
+        }
       } else {
         // Clustered blowdown/deadwood pockets + rare ancient oak sentinels + independent autumn broadleaf ratio
         const deadPocket = fbm2D(wx * 0.036, wz * 0.036, 2, seed + 8123);
@@ -1046,8 +1116,24 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
             : instSpecies === SPECIES_ACACIA
               ? clamp(6.5 + varB * 7.0, 6.5, 13.5) // flat-crown umbrella thorn acacias
               : instSpecies === SPECIES_OLD_OAK
-                ? clamp(sampleHeightM * (1.02 + varB * 0.28), 14.0, 28.0)
-                : clamp(sampleHeightM * ageHeightFactor * regHMult, 2.2, MAX_BAKED_TREE_HEIGHT_M);
+                ? clamp(sampleHeightM * (inOpenWoodland ? 1.12 + varB * 0.28 : 1.02 + varB * 0.28), 14.0, 30.0)
+                : inOpenWoodland
+                  ? clamp(
+                      sampleHeightM *
+                        ageHeightFactor *
+                        (sampleForestType === FOREST_TYPE_OPEN_SPRUCE
+                          ? 1.22
+                          : sampleForestType === FOREST_TYPE_OPEN_PINE
+                            ? 1.18
+                            : 1.16),
+                      varB < 0.16 ? 5.8 : 11.5,
+                      sampleForestType === FOREST_TYPE_OPEN_SPRUCE
+                        ? 34.0
+                        : sampleForestType === FOREST_TYPE_OPEN_PINE
+                          ? 30.0
+                          : 28.0,
+                    )
+                  : clamp(sampleHeightM * ageHeightFactor * regHMult, 2.2, MAX_BAKED_TREE_HEIGHT_M);
 
       // Final heightfield elevation & wavy alpine treeline check
       const h = sampleHeightfieldWorld(heights, gridSize, sizeM, wx, wz);

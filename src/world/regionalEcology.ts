@@ -316,13 +316,15 @@ export function computeRegionalEcologyProfile(lat: number, lon = 0): RegionalEco
   // Attenuate where boreal dominates
   const ceRaw = ceBox * (1 - borealRaw * 0.78) * (1 - pnwRaw);
 
-  // 4. Mountain-belt geographic affinity (Tatras/Carpathians/Alps/Rockies)
+  // 4. Mountain-belt geographic affinity (Tatras/Carpathians/Alps/Sierra Nevada)
   // Note: actual alpine/subalpine weight rises strongly with elevation via evaluateRegionalEcologyAt().
   const tatraCarpathian =
     lat > 0 ? smoothGeoBox(lat, nLon, 45.2, 50.2, 16.5, 26.8, 1.5, 2.2) : 0;
   const alps =
     lat > 0 ? smoothGeoBox(lat, nLon, 44.2, 48.2, 6.0, 16.2, 1.4, 2.0) : 0;
-  const mountainBeltHint = clamp(Math.max(tatraCarpathian, alps) * 0.22, 0, 0.22);
+  const sierraNevada =
+    lat > 0 ? smoothGeoBox(lat, nLon, 35.8, 40.3, -120.8, -118.2, 0.7, 0.7) : 0;
+  const mountainBeltHint = clamp(Math.max(tatraCarpathian, alps, sierraNevada) * 0.22, 0, 0.22);
 
   // Normalize geographic base weights (alpine starts modest at sea level, climbs with altitude)
   const defaultRaw = Math.max(0.0, 1.0 - Math.min(1.0, pnwRaw + borealRaw + ceRaw + mountainBeltHint));

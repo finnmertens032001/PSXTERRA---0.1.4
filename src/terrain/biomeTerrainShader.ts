@@ -42,7 +42,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v34-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
+    `psx-biome-terrain-v37-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -181,21 +181,32 @@ export function createBiomeTerrainMaterial(
           return texture2D(uMainGroundAtlas, qUv).rgb;
         }
 
-        // 4x2 extra atlas (512x256, 128x128 cells, flipY = true):
-        //   Left 2x2 (u in [0,0.5]): sand=(0,0.5), gravel=(0.5,0.5), mud=(0,0), snow=(0.5,0)
-        //   Right 2x2 (u in [0.5,1]): savanna laterite=(col2,row0), sandy tan=(col3,row0), cracked mud=(col2,row1)
+        // 4x4 extra atlas (512x512, 128x128 cells, flipY = true):
+        //   Top half (v in [0.5, 1.0]):
+        //     Left 2x2 (u in [0,0.5]): sand=(0,0.75), gravel=(0.5,0.75), mud=(0,0.5), snow=(0.5,0.5)
+        //     Right 2x2 (u in [0.5,1]): savanna laterite=(col2,row0), sandy tan=(col3,row0), cracked mud=(col2,row1)
+        //   Bottom half (v in [0.0, 0.5]): species-aware forest floor tiles
+        //     Row 2 (v=0.25): leafLitter=(0,2), spruceNeedle=(1,2), pineNeedle=(2,2), mossLichen=(3,2)
+        //     Row 3 (v=0.00): birchLitter=(0,3), forestRoot=(1,3), leafLitter=(2,3), mossLichen=(3,3)
         // Half-texel clamp inside each 128x128 cell (0.5/128 = 0.00390625) prevents neighbor bleed seams.
         vec3 sampleExtraGround(vec2 qBase, vec2 tileUv) {
           vec2 cUv = clamp(fract(tileUv), vec2(0.00390625, 0.00390625), vec2(0.99609375, 0.99609375));
-          vec2 qUv = vec2(qBase.x * 0.5 + cUv.x * 0.25, qBase.y + cUv.y * 0.5);
+          vec2 qUv = vec2(qBase.x * 0.5 + cUv.x * 0.25, 0.5 + qBase.y * 0.5 + cUv.y * 0.25);
           return texture2D(uExtraGroundAtlas, qUv).rgb;
         }
 
         vec3 sampleSavannaGround(float tileIdx, vec2 tileUv) {
           vec2 cUv = clamp(fract(tileUv), vec2(0.00390625, 0.00390625), vec2(0.99609375, 0.99609375));
           float uBase = tileIdx == 1.0 ? 0.75 : 0.50;
-          float vBase = tileIdx == 2.0 ? 0.00 : 0.50;
-          return texture2D(uExtraGroundAtlas, vec2(uBase + cUv.x * 0.25, vBase + cUv.y * 0.5)).rgb;
+          float vBase = tileIdx == 2.0 ? 0.50 : 0.75;
+          return texture2D(uExtraGroundAtlas, vec2(uBase + cUv.x * 0.25, vBase + cUv.y * 0.25)).rgb;
+        }
+
+        vec3 sampleForestFloorAtlas(float colIdx, float rowIdx, vec2 tileUv) {
+          vec2 cUv = clamp(fract(tileUv), vec2(0.00390625, 0.00390625), vec2(0.99609375, 0.99609375));
+          float uBase = colIdx * 0.25;
+          float vBase = rowIdx < 2.5 ? 0.25 : 0.00;
+          return texture2D(uExtraGroundAtlas, vec2(uBase + cUv.x * 0.25, vBase + cUv.y * 0.25)).rgb;
         }
 
         float bayer4Floor(vec2 p) {
@@ -525,10 +536,19 @@ export function createBiomeTerrainMaterial(
         vec2 tileUv = vBiomeWorldPos.xz * 0.065;
         float camDist = length(vBiomeWorldPos - uCameraPos);
         float elevM = vBiomeWorldPos.y;
-        vec3 c00 = sampleBiomeColor(texture2D(uBiomeBankMap, uv00).r, tileUv, camDist, elevM, hfNorm);
-        vec3 c10 = sampleBiomeColor(texture2D(uBiomeBankMap, uv10).r, tileUv, camDist, elevM, hfNorm);
-        vec3 c01 = sampleBiomeColor(texture2D(uBiomeBankMap, uv01).r, tileUv, camDist, elevM, hfNorm);
-        vec3 c11 = sampleBiomeColor(texture2D(uBiomeBankMap, uv11).r, tileUv, camDist, elevM, hfNorm);
+        float bCode00 = texture2D(uBiomeBankMap, uv00).r;
+        float bCode10 = texture2D(uBiomeBankMap, uv10).r;
+        float bCode01 = texture2D(uBiomeBankMap, uv01).r;
+        float bCode11 = texture2D(uBiomeBankMap, uv11).r;
+        float fW00 = step(0.5, bCode00 * 255.0) * (1.0 - step(1.5, bCode00 * 255.0));
+        float fW10 = step(0.5, bCode10 * 255.0) * (1.0 - step(1.5, bCode10 * 255.0));
+        float fW01 = step(0.5, bCode01 * 255.0) * (1.0 - step(1.5, bCode01 * 255.0));
+        float fW11 = step(0.5, bCode11 * 255.0) * (1.0 - step(1.5, bCode11 * 255.0));
+        float biomeForestW = mix(mix(fW00, fW10, f.x), mix(fW01, fW11, f.x), f.y);
+        vec3 c00 = sampleBiomeColor(bCode00, tileUv, camDist, elevM, hfNorm);
+        vec3 c10 = sampleBiomeColor(bCode10, tileUv, camDist, elevM, hfNorm);
+        vec3 c01 = sampleBiomeColor(bCode01, tileUv, camDist, elevM, hfNorm);
+        vec3 c11 = sampleBiomeColor(bCode11, tileUv, camDist, elevM, hfNorm);
         vec3 col = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 
         // Domain-warped organic multi-scale variation (replaces aligned sin*cos checkerboards)
@@ -1297,36 +1317,129 @@ export function createBiomeTerrainMaterial(
           }
         }
 
-        // Baked-tree leaf litter, needle litter, and damp moss: TEXTURED blend (never overwrites floor with flat RGB!)
+        // Baked-tree natural forest floor: STRICTLY inside forests only (clearings, meadows, open fields & warm biomes stay untouched!)
+        // Uses existing uEcoMap.a / biomeForestW + uLitterMap RGB ratios (zero extra samplers) with smooth seamless edge feathering.
         float litterStrength = 0.0;
         if (uHasLitterMap > 0.5 && cliffMask < 0.99 && bankFactor < 0.99 && snowMask < 0.99) {
-          vec4 lit = texture2D(uLitterMap, worldUv);
-          float envKeep = (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowMask);
-          float litA = lit.a * envKeep;
-          if (litA > 0.01) {
-            float nearFloorFade = 1.0 - smoothstep(280.0, 700.0, camDist) * 0.55;
-            float dithLit = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.20 * (1.0 - smoothstep(60.0, 130.0, camDist));
+          float rawForest = uHasEcoMap > 0.5
+            ? clamp(texture2D(uEcoMap, worldUv).a, 0.0, 1.0)
+            : biomeForestW;
+          float forestEdgeBreak = (sPatchB - 0.5) * 0.14 * smoothstep(0.08, 0.35, rawForest);
+          float forestMask = uHasEcoMap > 0.5
+            ? smoothstep(0.32, 0.84, rawForest + forestEdgeBreak)
+            : smoothstep(0.36, 0.84, rawForest + forestEdgeBreak);
+          float warmSuppress = 1.0 - smoothstep(0.10, 0.42, max(max(warmDesert, warmSavanna), max(warmPalm, tpMask)));
+          float medSuppress = 1.0 - smoothstep(0.30, 0.78, warmMed);
+          float gladeSuppress = 1.0;
+          if (uGladeCount > 0.5 && forestMask > 0.005) {
+            float gClearLit = 0.0;
+            for (int gi = 0; gi < 4; gi++) {
+              vec4 g = uGladeCenters[gi];
+              if (g.w < 0.5) continue;
+              vec2 gd = vBiomeWorldPos.xz - g.xy;
+              float ga = atan(gd.y, gd.x);
+              float gwob = clamp(1.0 + 0.12 * sin(ga * 3.0 + float(gi + 1) * 1.7) + 0.08 * cos(ga * 5.0 - float(gi + 1) * 2.9), 0.74, 1.30);
+              float nd = length(gd) / max(12.0, g.z * gwob);
+              gClearLit = max(gClearLit, 1.0 - smoothstep(0.58, 1.08, nd));
+            }
+            gladeSuppress = 1.0 - gClearLit;
+          }
+          float envKeep = (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowMask) * forestMask * warmSuppress * medSuppress * gladeSuppress;
+          if (envKeep > 0.005) {
+            vec4 lit = texture2D(uLitterMap, worldUv);
+            float litA = lit.a * envKeep;
+            if (litA > 0.005 && lit.a > 0.12) {
+            float nearFloorFade = 1.0 - smoothstep(280.0, 720.0, camDist) * 0.48;
+            float dithLit = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(55.0, 130.0, camDist));
             vec2 litRot = vec2(vBiomeWorldPos.x * 0.80 - vBiomeWorldPos.z * 0.60, vBiomeWorldPos.x * 0.60 + vBiomeWorldPos.z * 0.80);
-            vec3 baseFloor = sampleMainGround(vec2(0.0, 0.5), litRot * 0.145) * 1.15;
-            vec3 humusSoil = sampleMainGround(vec2(0.5, 0.0), vBiomeWorldPos.xz * 0.125) * 1.05;
-            vec3 mossCarpet = sampleMainGround(vec2(0.5, 0.5), vBiomeWorldPos.xz * 0.13) * vec3(0.72, 0.78, 0.62);
+            vec2 litWarp = (vec2(sPatchA, sPatchB) - 0.5) * 0.28;
+            vec2 uvLitA = litRot * 0.225 + litWarp;
+            vec2 uvLitB = vBiomeWorldPos.xz * 0.118 - litWarp * 0.58 + vec2(0.31, 0.57);
 
-            float mossNoise = texture2D(uGrimeTex, litRot * 0.042 + vec2(0.19, 0.61)).r;
+            // Species-ratio decoding from existing R=broadleaf, G=conifer, B=moss/shade channels:
+            //   Broadleaf: low B/R (~0.31) -> warm tan-brown birch/aspen; mid/high B/R (~0.56+) -> rich oak/beech/maple
+            //   Conifer:   low B/G (~0.26) -> dry copper-straw pine; high B/G (~0.92+) -> dark mossy spruce/fir
             float wLeaf = max(0.0, lit.r);
             float wNeedle = max(0.0, lit.g);
-            float wMoss = max(0.0, lit.b) * smoothstep(0.24, 0.78, mossNoise + dithLit);
-            float wSum = wLeaf + wNeedle + wMoss;
+            float wSpeciesSum = wLeaf + wNeedle;
+            float leafShare = wSpeciesSum > 0.005 ? wLeaf / wSpeciesSum : 0.0;
+            float needleShare = wSpeciesSum > 0.005 ? wNeedle / wSpeciesSum : 0.0;
 
-            if (wSum > 0.01) {
-              vec3 leafTex = mix(baseFloor, humusSoil, 0.34) * vec3(1.18, 0.90, 0.62);
-              vec3 needleTex = mix(baseFloor, humusSoil, 0.42) * vec3(0.96, 0.78, 0.54);
-              vec3 mossTex = mossCarpet * vec3(0.70, 0.90, 0.54) * (0.90 + grimeFine.g * 0.30);
-              vec3 litCombined = (leafTex * wLeaf + needleTex * wNeedle + mossTex * wMoss) / wSum;
-              // Visible irregular leaf-litter / needle-bed / moss ring around real tree trunks
-              float litBlend = clamp((smoothstep(0.20, 0.80, litA + dithLit)) * 0.68, 0.0, 0.68) * envKeep * nearFloorFade;
-              col = mix(col, litCombined, litBlend);
+            float birchRatio = lit.b / max(0.06, lit.r);
+            float birchMix = clamp(smoothstep(0.54, 0.30, birchRatio) * (0.58 + sPatchA * 0.22), 0.0, 0.72);
+            float pineRatio = lit.b / max(0.06, lit.g);
+            float pineDryBias = surfDry * 0.32 + surfHeath * 0.28 - surfWet * 0.22;
+            float pineMix = clamp(smoothstep(0.84, 0.34, pineRatio - pineDryBias) * (0.80 + sPatchB * 0.20), 0.0, 1.0);
+
+            // Curvature drives natural accumulation: hollows collect deeper litter; humps expose soil/roots
+            float hollowAccum = smoothstep(0.04, -0.34, ridgeCurvShared);
+            float ridgeExpose = smoothstep(0.04, 0.36, ridgeCurvShared);
+            float bareBreak = smoothstep(0.74, 0.94, (1.0 - sPatchA) * 0.58 + (1.0 - sPatchB) * 0.42 + ridgeExpose * 0.30 - hollowAccum * 0.32 + dithLit * 0.40);
+
+            vec3 humusSoil = sampleMainGround(vec2(0.5, 0.0), uvLitB * 1.42) * vec3(0.86, 0.74, 0.56);
+            vec3 sandySoil = sampleExtraGround(vec2(0.0, 0.5), uvLitB * 1.38) * vec3(0.96, 0.86, 0.70);
+
+            // Broadleaf base: rich continuous warm brown oak/beech/birch leaf litter with modest humus peeking through
+            vec3 broadCol = vec3(0.0);
+            if (leafShare > 0.01) {
+              vec3 oakBeechA = sampleForestFloorAtlas(0.0, 2.0, uvLitA);
+              vec3 oakBeechB = sampleForestFloorAtlas(0.0, 2.0, uvLitB);
+              vec3 oakBeech = mix(oakBeechA, oakBeechB, smoothstep(0.32, 0.72, sPatchB) * 0.38);
+              vec3 birchFloor = mix(sampleForestFloorAtlas(0.0, 3.0, uvLitA * 1.05), sampleForestFloorAtlas(0.0, 3.0, uvLitB), 0.36);
+              broadCol = mix(oakBeech, birchFloor, birchMix);
+              // Gentle warm earthy variation: slightly richer in dry patches, deeper wet brown in hollows
+              broadCol *= mix(vec3(1.06, 1.00, 0.92), vec3(0.84, 0.78, 0.72), hollowAccum * 0.55);
+              broadCol = mix(broadCol, humusSoil * vec3(0.92, 0.82, 0.68), bareBreak * mix(0.20, 0.28, birchMix));
             }
-            litterStrength = litA;
+
+            // Conifer base (strictly spruce duff vs dry copper-straw pine needles, zero broadleaf carpet)
+            vec3 conifCol = vec3(0.0);
+            if (needleShare > 0.01) {
+              vec3 spruceA = sampleForestFloorAtlas(1.0, 2.0, uvLitA);
+              vec3 spruceB = sampleForestFloorAtlas(1.0, 2.0, uvLitB);
+              vec3 spruce = mix(spruceA, spruceB, smoothstep(0.28, 0.72, sPatchA) * 0.42);
+              vec3 pineA = sampleForestFloorAtlas(2.0, 2.0, uvLitA * 1.02);
+              vec3 pineB = sampleForestFloorAtlas(2.0, 2.0, uvLitB);
+              vec3 pine = mix(pineA, pineB, smoothstep(0.32, 0.68, sPatchB) * 0.40);
+              // Pine exposes paler sandy/mineral soil; spruce exposes dark damp peaty humus
+              pine = mix(pine, sandySoil * vec3(0.98, 0.90, 0.74), bareBreak * 0.44);
+              spruce = mix(spruce, humusSoil * vec3(0.74, 0.68, 0.56), bareBreak * 0.30);
+              conifCol = mix(spruce, pine, pineMix);
+              conifCol *= mix(1.02, 0.82, hollowAccum * 0.50);
+            }
+
+            vec3 litCombined = wSpeciesSum > 0.005 ? (broadCol * leafShare + conifCol * needleShare) : humusSoil;
+
+            // Irregular woodland olive moss pockets (stronger in damp spruce/riparian stands, restrained in deciduous leaf litter & dry pine)
+            float mossNoise = fbm2Terrain(litRot * 0.055 + vec2(3.7, 19.3));
+            float mossDampBias = clamp(lit.b * 0.78 + surfWet * 0.45 - leafShare * 0.42 - needleShare * pineMix * 0.50 - surfDry * 0.28, 0.0, 1.0);
+            float mossMask = smoothstep(0.60 - mossDampBias * 0.16, 0.90 - mossDampBias * 0.10, mossNoise + sPatchB * 0.22 + dithLit * 0.40)
+              * clamp(mossDampBias * 0.95, 0.0, 0.62);
+            if (mossMask > 0.02) {
+              vec3 mossLich = mix(sampleForestFloorAtlas(3.0, 2.0, uvLitA * 0.96), sampleForestFloorAtlas(3.0, 2.0, uvLitB * 1.12), 0.38);
+              litCombined = mix(litCombined, mossLich * (0.90 + grimeFine.g * 0.18), mossMask * 0.48);
+            }
+
+            // Subtle gnarled exposed surface roots around dense shaded spruce/old-oak cores & convex root humps
+            float spruceDensity = needleShare * (1.0 - pineMix);
+            float rootZone = smoothstep(0.50, 0.88, litA) * (spruceDensity * 0.92 + leafShare * (1.0 - birchMix) * 0.22);
+            float rootPatch = smoothstep(0.60, 0.86, sPatchA * 0.55 + ridgeExpose * 0.45 + (1.0 - sPatchB) * 0.18);
+            float rootMask = clamp(rootZone * rootPatch * 0.56, 0.0, 0.50);
+            if (rootMask > 0.02) {
+              vec3 rootTex = sampleForestFloorAtlas(1.0, 3.0, uvLitA * 0.92);
+              litCombined = mix(litCombined, rootTex, rootMask);
+            }
+
+            // Continuous yet irregular stand-wide coverage strictly inside forests with smooth feathered transition into clearings
+            float patchOpen = (sPatchA - 0.5) * 0.22 + (sPatchB - 0.5) * 0.14 + hollowAccum * 0.22 - ridgeExpose * 0.16;
+            float standMaxCov = mix(0.92, 0.66, needleShare * pineMix);
+            // Multiply noise offset by litCore so clearings & open meadows (low litA) NEVER receive stray brown litter
+            float litCore = smoothstep(0.12, 0.52, lit.a);
+            float litCov = smoothstep(0.10, 0.58, lit.a + patchOpen * litCore + dithLit * 0.14 * litCore);
+            float litBlend = clamp(litCov * litCore * standMaxCov, 0.0, standMaxCov) * envKeep * nearFloorFade;
+            col = mix(col, litCombined, litBlend);
+            litterStrength = litBlend;
+            }
           }
         }
 

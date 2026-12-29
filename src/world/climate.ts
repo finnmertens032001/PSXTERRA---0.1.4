@@ -75,8 +75,10 @@ const CLIMATE_BOXES: readonly ClimateBox[] = [
   { kind: 'mediterranean', latMin: 31.2, latMax: 36.2, lonMin: 34.0, lonMax: 36.8, featherDeg: 1.2 },
   // North Africa Mediterranean coast (Morocco/Algeria/Tunisia coastal Tell & Atlas fringe)
   { kind: 'mediterranean', latMin: 32.0, latMax: 37.5, lonMin: -9.8, lonMax: 11.8, featherDeg: 1.5 },
-  // Coastal California (San Diego to Mendocino)
-  { kind: 'mediterranean', latMin: 32.2, latMax: 40.0, lonMin: -124.8, lonMax: -117.0, featherDeg: 1.8 },
+  // Southern California coast (San Diego, LA, Santa Barbara — stops south of Sierra Nevada)
+  { kind: 'mediterranean', latMin: 32.2, latMax: 35.1, lonMin: -121.6, lonMax: -117.0, featherDeg: 1.0 },
+  // Central & Northern California coast (Big Sur, Monterey, SF Bay, Napa, Mendocino — west of Sierra Nevada)
+  { kind: 'mediterranean', latMin: 35.0, latMax: 40.0, lonMin: -124.8, lonMax: -121.4, featherDeg: 0.9 },
   // Central Chile
   { kind: 'mediterranean', latMin: -37.5, latMax: -30.5, lonMin: -73.0, lonMax: -70.0, featherDeg: 1.6 },
   // South-West & South Australia (Perth & Adelaide belts)
@@ -94,8 +96,10 @@ const CLIMATE_BOXES: readonly ClimateBox[] = [
   { kind: 'hotDesert', latMin: 12.5, latMax: 31.5, lonMin: 35.0, lonMax: 60.0, featherDeg: 2.2 },
   // Iran / Thar / Balochistan arid belt
   { kind: 'hotDesert', latMin: 23.0, latMax: 32.5, lonMin: 55.0, lonMax: 73.0, featherDeg: 2.2 },
-  // Sonoran / Mojave / Baja California
-  { kind: 'hotDesert', latMin: 22.5, latMax: 36.2, lonMin: -118.0, lonMax: -108.5, featherDeg: 2.0 },
+  // Sonoran / Mojave / Baja California (keeps coastal LA & San Diego Mediterranean)
+  { kind: 'hotDesert', latMin: 22.5, latMax: 36.2, lonMin: -116.2, lonMax: -108.5, featherDeg: 1.0 },
+  // Death Valley / Panamint Basin east of the Sierra crest
+  { kind: 'hotDesert', latMin: 35.8, latMax: 37.1, lonMin: -117.4, lonMax: -115.8, featherDeg: 0.8 },
   // Atacama / coastal Peru
   { kind: 'hotDesert', latMin: -28.0, latMax: -8.0, lonMin: -77.5, lonMax: -68.5, featherDeg: 1.8 },
   // Namib & Kalahari
@@ -209,6 +213,23 @@ export function lookupClimateWeights(lat: number, lon: number): ClimateWeights {
   if (trf > 0) sav *= 1 - trf * 0.65;
   if (des >= 0.95) med = 0;
   else if (des > 0) med *= 1 - des * 0.55;
+
+  // High Sierra Nevada mountain corridor (Sequoia / Kings Canyon / Yosemite / Mammoth / Lake Tahoe):
+  // strictly temperate coniferous mountains, free of coastal Mediterranean or Mojave desert bleed.
+  if (lat >= 35.2 && lat <= 41.0 && normLon >= -121.5 && normLon <= -117.5) {
+    const tLat = Math.max(0, Math.min(1, (lat - 35.8) / 4.4));
+    const sierraCenterLon = -118.4 - tLat * 2.4;
+    const dLon = Math.abs(normLon - sierraCenterLon);
+    const latKeep =
+      lat < 35.8 ? smoothstep01((lat - 35.2) / 0.6) : lat > 40.2 ? 1 - smoothstep01((lat - 40.2) / 0.8) : 1;
+    const lonKeep = dLon <= 0.65 ? 1 : dLon >= 1.25 ? 0 : 1 - smoothstep01((dLon - 0.65) / 0.60);
+    const sierraMask = latKeep * lonKeep;
+    if (sierraMask > 0) {
+      med *= 1 - sierraMask;
+      des *= 1 - sierraMask;
+      sav *= 1 - sierraMask;
+    }
+  }
 
   // Tropical Palm Paradise (Hawaii, Polynesia, Seychelles, Caribbean) — excluded on dry hot-desert/savanna coasts.
   let tp = lookupTropicalParadiseWeight(lat, normLon);

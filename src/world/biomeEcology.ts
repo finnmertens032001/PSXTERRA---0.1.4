@@ -80,6 +80,17 @@ export const FOREST_TYPE_RIPARIAN = 6;
 export const FOREST_TYPE_SUNNY_GLADE = 7;
 export const FOREST_TYPE_MOUNTAIN_CONIFER = 8;
 export const FOREST_TYPE_WETLAND = 9;
+export const FOREST_TYPE_OPEN_DECIDUOUS = 17;
+export const FOREST_TYPE_OPEN_SPRUCE = 18;
+export const FOREST_TYPE_OPEN_PINE = 19;
+
+export function isOpenWoodlandForestType(code: number | undefined): boolean {
+  return (
+    code === FOREST_TYPE_OPEN_DECIDUOUS ||
+    code === FOREST_TYPE_OPEN_SPRUCE ||
+    code === FOREST_TYPE_OPEN_PINE
+  );
+}
 
 export type ForestTypeCode =
   | typeof FOREST_TYPE_NONE
@@ -98,7 +109,10 @@ export type ForestTypeCode =
   | typeof FOREST_TYPE_PALM_COAST
   | typeof FOREST_TYPE_SAVANNA
   | typeof FOREST_TYPE_HOT_DESERT
-  | typeof FOREST_TYPE_RAINFOREST;
+  | typeof FOREST_TYPE_RAINFOREST
+  | typeof FOREST_TYPE_OPEN_DECIDUOUS
+  | typeof FOREST_TYPE_OPEN_SPRUCE
+  | typeof FOREST_TYPE_OPEN_PINE;
 
 export interface ForestTypeMeta {
   code: ForestTypeCode;
@@ -231,6 +245,27 @@ export const FOREST_TYPE_META: Record<ForestTypeCode, ForestTypeMeta> = {
     edgeRgb: [56, 112, 58],
     coreRgb: [18, 56, 26],
   },
+  [FOREST_TYPE_OPEN_DECIDUOUS]: {
+    code: FOREST_TYPE_OPEN_DECIDUOUS,
+    label: 'Open Deciduous Woodland',
+    rgb: [122, 146, 62],
+    edgeRgb: [158, 170, 96],
+    coreRgb: [84, 108, 40],
+  },
+  [FOREST_TYPE_OPEN_SPRUCE]: {
+    code: FOREST_TYPE_OPEN_SPRUCE,
+    label: 'Open Spruce Woodland',
+    rgb: [64, 106, 74],
+    edgeRgb: [108, 140, 98],
+    coreRgb: [38, 72, 48],
+  },
+  [FOREST_TYPE_OPEN_PINE]: {
+    code: FOREST_TYPE_OPEN_PINE,
+    label: 'Open Pine Woodland',
+    rgb: [106, 128, 70],
+    edgeRgb: [146, 158, 94],
+    coreRgb: [74, 96, 46],
+  },
 };
 
 export interface BiomeLegendItem {
@@ -262,6 +297,9 @@ export const BIOME_VIEW_LEGEND: readonly BiomeLegendItem[] = [
   { label: 'African Savanna', rgb: FOREST_TYPE_META[FOREST_TYPE_SAVANNA].rgb },
   { label: 'Hot Desert', rgb: FOREST_TYPE_META[FOREST_TYPE_HOT_DESERT].rgb },
   { label: 'Tropical Rainforest', rgb: FOREST_TYPE_META[FOREST_TYPE_RAINFOREST].rgb },
+  { label: 'Open Deciduous Woodland', rgb: FOREST_TYPE_META[FOREST_TYPE_OPEN_DECIDUOUS].rgb },
+  { label: 'Open Spruce Woodland', rgb: FOREST_TYPE_META[FOREST_TYPE_OPEN_SPRUCE].rgb },
+  { label: 'Open Pine Woodland', rgb: FOREST_TYPE_META[FOREST_TYPE_OPEN_PINE].rgb },
   { label: 'Paradise Beach', rgb: [232, 214, 162] },
   { label: 'Paradise Grove', rgb: [56, 160, 72] },
   { label: 'Rainforest Valley', rgb: [30, 100, 56] },
@@ -311,7 +349,93 @@ export const FOREST_TYPE_GROUND_TINTS: Readonly<Record<ForestTypeCode, readonly 
   [FOREST_TYPE_SAVANNA]: SAVANNA_GROUND_TINT,             // red earth & golden grass
   [FOREST_TYPE_HOT_DESERT]: HOT_DESERT_GROUND_TINT,       // dunes & gravel plain
   [FOREST_TYPE_RAINFOREST]: RAINFOREST_GROUND_TINT,       // dark wet jungle floor
+  [FOREST_TYPE_OPEN_DECIDUOUS]: [0.97, 1.00, 0.76],       // dappled sunny leaf litter & grass
+  [FOREST_TYPE_OPEN_SPRUCE]: [0.78, 0.94, 0.80],          // open mossy spruce needle floor
+  [FOREST_TYPE_OPEN_PINE]: [0.92, 0.96, 0.74],            // sunlit dry pine needles & mineral soil
 };
+
+export interface OpenWoodlandSuitabilityInput {
+  baseForestType: ForestTypeCode;
+  warmAny: number;
+  regionalDominantId: string;
+  pnwWeight: number;
+  tempNorm: number;
+  moistureNorm: number;
+  altRatio: number;
+  slopeDeg: number;
+  wetVal: number;
+  waterDistM: number;
+  scale: number;
+  suitabilityNoise: number;
+}
+
+/**
+ * Strictly ecologically gated Open Woodland classifier.
+ * Never replaces humid Pacific Northwest forests, wetlands, riparian fringes,
+ * warm/tropical/arid biomes, steep mountain conifer stands, or wet dense cores.
+ * Returns FOREST_TYPE_NONE when dense forest should remain untouched.
+ */
+export function resolveOpenWoodlandSubtype(input: OpenWoodlandSuitabilityInput): ForestTypeCode {
+  if (input.warmAny >= 0.20) return FOREST_TYPE_NONE;
+  if (input.regionalDominantId === 'pacific_northwest' || input.pnwWeight >= 0.25) {
+    return FOREST_TYPE_NONE;
+  }
+  const base = input.baseForestType;
+  if (
+    base !== FOREST_TYPE_BROADLEAF &&
+    base !== FOREST_TYPE_MIXED &&
+    base !== FOREST_TYPE_BOREAL &&
+    base !== FOREST_TYPE_PINE_HEATH
+  ) {
+    return FOREST_TYPE_NONE;
+  }
+  if (input.slopeDeg > 26 || input.moistureNorm >= 0.64 || input.wetVal > 0.42) {
+    return FOREST_TYPE_NONE;
+  }
+  if (input.waterDistM < 18 * Math.max(0.5, input.scale)) {
+    return FOREST_TYPE_NONE;
+  }
+
+  // Open Pine Woodland: brightest, driest well-drained sites on pine heath or dry mixed/boreal ridges
+  if (
+    (base === FOREST_TYPE_PINE_HEATH || (base === FOREST_TYPE_MIXED && input.moistureNorm < 0.36)) &&
+    input.moistureNorm < 0.40 &&
+    input.tempNorm >= 0.26 &&
+    input.altRatio < 0.78 &&
+    input.slopeDeg <= 24 &&
+    input.suitabilityNoise > 0.54
+  ) {
+    return FOREST_TYPE_OPEN_PINE;
+  }
+
+  // Open Spruce Woodland: cool boreal or moderate montane spruce stands with drier-to-moderate moisture
+  if (
+    (base === FOREST_TYPE_BOREAL || (base === FOREST_TYPE_MIXED && input.tempNorm < 0.36)) &&
+    (input.altRatio >= 0.42 || input.tempNorm < 0.36) &&
+    input.altRatio < 0.82 &&
+    input.moistureNorm >= 0.30 &&
+    input.moistureNorm < 0.58 &&
+    input.slopeDeg <= 26 &&
+    input.suitabilityNoise > 0.56
+  ) {
+    return FOREST_TYPE_OPEN_SPRUCE;
+  }
+
+  // Open Deciduous Woodland: temperate, moderately warm, gentle walkable terrain
+  if (
+    (base === FOREST_TYPE_BROADLEAF || base === FOREST_TYPE_MIXED) &&
+    input.tempNorm >= 0.48 &&
+    input.altRatio < 0.56 &&
+    input.moistureNorm >= 0.36 &&
+    input.moistureNorm < 0.62 &&
+    input.slopeDeg <= 18 &&
+    input.suitabilityNoise > 0.54
+  ) {
+    return FOREST_TYPE_OPEN_DECIDUOUS;
+  }
+
+  return FOREST_TYPE_NONE;
+}
 
 /** Deterministic integer seed derived from map coordinates. */
 export function computeBiomeSeed(lat: number, lon: number): number {
@@ -1777,7 +1901,7 @@ export function computeMapEcology(opts: {
       // satellite/ground-color heuristic in warm Mediterranean regions on gentle dry non-rocky ground.
       let olive01 = 0;
       let orange01 = 0;
-      const canHaveGrove = slopeDeg <= 14 && wDist[i] >= 10 && b !== BIOME_ROCK && b !== BIOME_WATER && altRatio < 0.62;
+      const canHaveGrove = slopeDeg <= 14 && wDist[i] >= 10 && b !== BIOME_ROCK && b !== BIOME_WATER && altRatio < 0.38;
       if (canHaveGrove && opts.orchardMask && (opts.orchardMaskSize ?? 0) >= 2) {
         const os = opts.orchardMaskSize as number;
         const ox = Math.min(os - 1, Math.round((x / Math.max(1, n - 1)) * (os - 1)));
@@ -1931,23 +2055,92 @@ export function computeMapEcology(opts: {
           zones.subalpine > 0.35 &&
           zones.dwarfPinePatch > 0.24 &&
           zones.altRatio >= 0.88;
-        forestTypes[i] = isKrummholz ? FOREST_TYPE_ALPINE : getDominantForestType(tmpW);
+        const baseForestType = isKrummholz ? FOREST_TYPE_ALPINE : getDominantForestType(tmpW);
+        let resolvedType: ForestTypeCode = baseForestType;
+        if (!isKrummholz && !suppressNorthernConifers) {
+          const openWoodlandNoise = domainWarpedFbm(
+            wx,
+            wz,
+            regionFreq * 1.15,
+            regionWarpAmpM * 0.8,
+            seed + 9173,
+            3,
+          );
+          const owCandidate = resolveOpenWoodlandSubtype({
+            baseForestType,
+            warmAny,
+            regionalDominantId: regionalProfile.dominantId,
+            pnwWeight: regionalProfile.weights.pacificNorthwest,
+            tempNorm: climate.tempNorm,
+            moistureNorm: climate.moistureNorm,
+            altRatio,
+            slopeDeg,
+            wetVal,
+            waterDistM: wDist[i],
+            scale,
+            suitabilityNoise: openWoodlandNoise,
+          });
+          if (owCandidate !== FOREST_TYPE_NONE) {
+            resolvedType = owCandidate;
+          }
+        }
+        forestTypes[i] = resolvedType;
+        const isOpenW = isOpenWoodlandForestType(resolvedType);
+        const owDensScale =
+          resolvedType === FOREST_TYPE_OPEN_PINE
+            ? 0.56
+            : resolvedType === FOREST_TYPE_OPEN_SPRUCE
+              ? 0.62
+              : resolvedType === FOREST_TYPE_OPEN_DECIDUOUS
+                ? 0.60
+                : 1.0;
+        const owShrubScale =
+          resolvedType === FOREST_TYPE_OPEN_PINE
+            ? 0.56
+            : resolvedType === FOREST_TYPE_OPEN_SPRUCE
+              ? 0.72
+              : resolvedType === FOREST_TYPE_OPEN_DECIDUOUS
+                ? 0.68
+                : 1.0;
+        const owAlphaScale =
+          resolvedType === FOREST_TYPE_OPEN_PINE
+            ? 0.62
+            : resolvedType === FOREST_TYPE_OPEN_SPRUCE
+              ? 0.78
+              : resolvedType === FOREST_TYPE_OPEN_DECIDUOUS
+                ? 0.76
+                : 1.0;
         const df = clamp(
-          profile.densityFactor * slopeEase * (isKrummholz ? lerp(0.32, 0.72, zones.dwarfPinePatch) : zones.tallTreeDensityScale),
+          profile.densityFactor *
+            slopeEase *
+            (isKrummholz ? lerp(0.32, 0.72, zones.dwarfPinePatch) : zones.tallTreeDensityScale) *
+            owDensScale,
           0,
           1,
         );
         const hf = clamp(
-          profile.heightFactor * lerp(0.75, 1.0, slopeEase) * (isKrummholz ? 0.55 : zones.spruceHeightScale),
+          (isOpenW ? Math.max(0.86, profile.heightFactor) : profile.heightFactor) *
+            lerp(0.75, 1.0, slopeEase) *
+            (isKrummholz ? 0.55 : zones.spruceHeightScale),
           0.16,
           1.0,
         );
-        const sf = clamp(Math.max(profile.shrubFactor, zones.subalpine * 0.85) * slopeEase, 0.12, 1.0);
+        const sf = clamp(
+          Math.max(profile.shrubFactor, zones.subalpine * 0.85) * slopeEase * owShrubScale,
+          0.12,
+          1.0,
+        );
         edgeFactor[i] = Math.round(df * 255);
         heightFactor[i] = Math.round(hf * 255);
         shrubFactor[i] = Math.round(sf * 255);
         // Alpha encodes forest/apron ground blending weight (1 inside core, soft fade near edge)
-        ecoRgba[i * 4 + 3] = Math.round(clamp(smoothstep(-0.2, 0.85, sd / Math.max(12, edgeWidthM * 0.45)) * 0.88 + 0.12, 0, 1) * 255);
+        ecoRgba[i * 4 + 3] = Math.round(
+          clamp(
+            (smoothstep(-0.2, 0.85, sd / Math.max(12, edgeWidthM * 0.45)) * 0.88 + 0.12) * owAlphaScale,
+            0,
+            1,
+          ) * 255,
+        );
       } else if (
         !suppressNorthernConifers &&
         zones.dwarfPinePatch > 0.20 &&
@@ -2702,9 +2895,12 @@ export function resolveGroundBiomeZone(input: GroundZoneResolveInput): GroundBio
   if (input.forestType === FOREST_TYPE_SAVANNA && input.altRatio < 0.78) return 'savanna';
   if (input.forestType === FOREST_TYPE_RAINFOREST && input.altRatio < 0.78) return 'rainforest';
 
-  if (isForestCore) {
+  if (isForestCore || (input.density > 0.24 && isOpenWoodlandForestType(input.forestType))) {
     const absLat = input.absLat ?? 46;
     const temp = input.tempNorm ?? clamp(1 - (absLat / 72) * 0.72 - input.altRatio * 0.48, 0, 1);
+    if (input.forestType === FOREST_TYPE_OPEN_DECIDUOUS) return 'broadleaf';
+    if (input.forestType === FOREST_TYPE_OPEN_SPRUCE) return 'boreal';
+    if (input.forestType === FOREST_TYPE_OPEN_PINE) return 'pineHeath';
     if (input.forestType === FOREST_TYPE_WETLAND) return 'wetland';
     if (input.forestType === FOREST_TYPE_MEDITERRANEAN && input.altRatio < 0.78) return 'mediterranean';
     if (

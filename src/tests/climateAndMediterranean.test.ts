@@ -100,6 +100,39 @@ describe('Step 1: offline Köppen climate lookup', () => {
     expect(dominantClimateKind(lookupClimateWeights(1.5, 114.0))).toBe('tropicalRainforest'); // Borneo
   });
 
+  it('classifies Yosemite Falls and the Sierra Nevada as temperate, keeping coastal CA Mediterranean and Death Valley desert', () => {
+    const sierraCoords: Array<[string, number, number]> = [
+      ['Yosemite Falls', 37.714822904219396, -119.7069286409564],
+      ['Sequoia Giant Forest', 36.56, -118.77],
+      ['Kings Canyon', 36.79, -118.58],
+      ['Mammoth Lakes', 37.65, -118.97],
+      ['Lake Tahoe', 39.10, -120.03],
+    ];
+    for (const [, lat, lon] of sierraCoords) {
+      const w = lookupClimateWeights(lat, lon);
+      expect(w.temperate).toBe(1);
+      expect(w.mediterranean).toBe(0);
+      expect(w.hotDesert).toBe(0);
+      expect(w.savanna).toBe(0);
+      expect(dominantClimateKind(w)).toBe('temperate');
+    }
+
+    const coastalCa: Array<[string, number, number]> = [
+      ['San Francisco', 37.77, -122.42],
+      ['Monterey', 36.60, -121.89],
+      ['Santa Barbara', 34.42, -119.70],
+      ['Los Angeles', 34.05, -118.24],
+      ['San Diego', 32.72, -117.16],
+    ];
+    for (const [, lat, lon] of coastalCa) {
+      const w = lookupClimateWeights(lat, lon);
+      expect(w.mediterranean).toBeGreaterThan(0.9);
+      expect(dominantClimateKind(w)).toBe('mediterranean');
+    }
+
+    expect(dominantClimateKind(lookupClimateWeights(36.50, -117.10))).toBe('hotDesert'); // Death Valley
+  });
+
   it('transitions smoothly across soft climate borders', () => {
     // Stepping north out of Provence toward the French Alps
     const south = lookupClimateWeights(43.7, 5.5).mediterranean;

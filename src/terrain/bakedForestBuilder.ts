@@ -23,6 +23,9 @@ import {
   FOREST_TYPE_NONE,
   FOREST_TYPE_OLIVE_GROVE,
   FOREST_TYPE_ORANGE_GROVE,
+  FOREST_TYPE_OPEN_DECIDUOUS,
+  FOREST_TYPE_OPEN_PINE,
+  FOREST_TYPE_OPEN_SPRUCE,
   FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_PINE_HEATH,
   FOREST_TYPE_RAINFOREST,
@@ -31,6 +34,7 @@ import {
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_TYPE_WETLAND,
   FOREST_WEIGHT_COUNT,
+  isOpenWoodlandForestType,
 } from '../world/biomeEcology';
 import { pickMediterraneanSpecies } from '../world/mediterraneanData';
 import {
@@ -161,6 +165,24 @@ function speciesForForestType(fType: number, detail: number): number {
     if (detail > 0.84) return SPECIES_BIRCH;
     if (detail > 0.76) return SPECIES_ASPEN;
     if (detail > 0.68) return SPECIES_LARCH;
+    return SPECIES_PINE;
+  }
+  if (fType === FOREST_TYPE_OPEN_DECIDUOUS) {
+    if (detail > 0.86) return SPECIES_BIRCH;
+    if (detail > 0.80) return SPECIES_ASPEN;
+    if (detail > 0.64) return SPECIES_MAPLE;
+    if (detail > 0.36) return SPECIES_BEECH;
+    return SPECIES_BROADLEAF;
+  }
+  if (fType === FOREST_TYPE_OPEN_SPRUCE) {
+    if (detail > 0.94) return SPECIES_BIRCH;
+    if (detail > 0.88) return SPECIES_PINE;
+    if (detail > 0.76) return SPECIES_LARCH;
+    return SPECIES_CONIFER;
+  }
+  if (fType === FOREST_TYPE_OPEN_PINE) {
+    if (detail > 0.93) return SPECIES_BIRCH;
+    if (detail > 0.85) return SPECIES_LARCH;
     return SPECIES_PINE;
   }
   if (fType === FOREST_TYPE_BROADLEAF) {
@@ -463,19 +485,43 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
           isPalmOasis && Number.isFinite(sdfD) && sdfD < OASIS_OUTER_MARGIN_MAX_M
             ? computeOasisTreeDensityFactor(sdfD)
             : 1.0;
+        const isOpenWoodland = isOpenWoodlandForestType(fType);
         const regionalActive =
           !isDesertOrOasis &&
           !isWarmFType &&
           !warmClimateActive &&
+          !isOpenWoodland &&
           regionalIdentity.dominantId !== 'temperate_default' &&
           fType !== FOREST_TYPE_ALPINE &&
           fType !== FOREST_TYPE_WETLAND &&
           fType !== FOREST_TYPE_RIPARIAN &&
           fType !== FOREST_TYPE_MOUNTAIN_CONIFER;
         const regDenseMod = regionalActive ? regionalIdentity.densityMult : 1.0;
+        // Open woodland forms natural walking corridors & campsite-friendly pockets without empty savanna look
+        const openWoodlandMod = isOpenWoodland
+          ? clamp(
+              (fType === FOREST_TYPE_OPEN_PINE ? 0.80 : fType === FOREST_TYPE_OPEN_SPRUCE ? 0.88 : 0.86) +
+                (standNoise - 0.5) * 0.42 +
+                (detail - 0.5) * 0.16,
+              0.46,
+              1.08,
+            )
+          : 1.0;
+        const owMaxD =
+          fType === FOREST_TYPE_OPEN_PINE
+            ? 0.54
+            : fType === FOREST_TYPE_OPEN_SPRUCE
+              ? 0.58
+              : fType === FOREST_TYPE_OPEN_DECIDUOUS
+                ? 0.56
+                : 0.98;
         const d = isPalmOasis
           ? clamp((0.68 + standNoise * 0.28) * slopeEase * Math.max(0.45, oasisRingMult), 0.14, 0.96)
-          : clamp(ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult * regDenseMod, 0, 0.98);
+          : clamp(
+              ecoEdge * coreVar * slopeEase * zoneDensityMult * wetlandGapMod * waterEdgeMult * regDenseMod * openWoodlandMod,
+              0,
+              owMaxD,
+            );
         const blendToRiparian =
           isMoistBank &&
           waterEdgeMult < 0.72 &&
@@ -539,7 +585,13 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         // Mature height variation in cores; trees near water margins naturally taper slightly younger/shorter
         const shoreHeightTaper = isPalmOasis ? 0.84 + 0.16 * waterEdgeMult : 0.72 + 0.28 * waterEdgeMult;
         const regHeightMod = regionalActive ? regionalIdentity.heightMult : 1.0;
-        const baseVar = (b === BIOME_FOREST ? 0.56 + standNoise * 0.42 : 0.48 + standNoise * 0.38) * shoreHeightTaper * regHeightMod;
+        const baseVar = (
+          isOpenWoodland
+            ? 0.78 + standNoise * 0.22
+            : b === BIOME_FOREST
+              ? 0.56 + standNoise * 0.42
+              : 0.48 + standNoise * 0.38
+        ) * shoreHeightTaper * regHeightMod;
         const spScale =
           species[idx] === SPECIES_DWARF_PINE
             ? clamp(0.24 + kz.dwarfPinePatch * 0.34, 0.22, 0.58)
@@ -547,7 +599,11 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
         heightScale[idx] = Math.round(spScale * 255);
         heightFactor[idx] = Math.round(
           clamp(
-            isPalmOasis ? 0.94 : ecoHeight * shoreHeightTaper * (fType === FOREST_TYPE_ALPINE ? 1.0 : kz.spruceHeightScale),
+            isPalmOasis
+              ? 0.94
+              : (isOpenWoodland ? Math.max(0.88, ecoHeight) : ecoHeight) *
+                  shoreHeightTaper *
+                  (fType === FOREST_TYPE_ALPINE ? 1.0 : kz.spruceHeightScale),
             0.16,
             1.0,
           ) * 255,
@@ -556,7 +612,15 @@ export function buildForestFieldFromBiomeMaskPure(data: BiomeForestInput): Fores
           clamp(
             isPalmOasis
               ? 0.84 + (detail - 0.5) * 0.16
-              : Math.max(ecoShrub, kz.subalpine * 0.78, (1 - waterEdgeMult) * 0.58) * slopeEase + (detail - 0.5) * 0.14,
+              : isOpenWoodland
+                ? clamp(
+                    (fType === FOREST_TYPE_OPEN_PINE ? 0.24 : fType === FOREST_TYPE_OPEN_SPRUCE ? 0.32 : 0.30) +
+                      (standNoise - 0.5) * 0.14 +
+                      (detail - 0.5) * 0.10,
+                    0.14,
+                    0.46,
+                  ) * slopeEase
+                : Math.max(ecoShrub, kz.subalpine * 0.78, (1 - waterEdgeMult) * 0.58) * slopeEase + (detail - 0.5) * 0.14,
             0.12,
             0.96,
           ) * 255,

@@ -3508,7 +3508,7 @@ function buildMushroomHoneyTexture(): THREE.CanvasTexture {
   return downsampleAlphaCutout(hi, out, out);
 }
 
-/** Irregular low woodland moss cushion patch (rich deep forest, olive, and fresh green tips). */
+/** Irregular low woodland moss cushion patch (muted olive-forest tones with ragged organic perimeter). */
 function buildWoodlandMossTexture(): THREE.CanvasTexture {
   const out = 64;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
@@ -3517,38 +3517,46 @@ function buildWoodlandMossTexture(): THREE.CanvasTexture {
   const cx = w * 0.5;
   const cy = h * 0.5;
   const palette = [
-    'rgb(32,58,20)',
-    'rgb(44,78,24)',
-    'rgb(58,98,30)',
-    'rgb(74,114,34)',
-    'rgb(92,126,42)',
-    'rgb(50,70,26)',
+    'rgb(36,54,22)',
+    'rgb(46,68,26)',
+    'rgb(58,82,30)',
+    'rgb(72,96,36)',
+    'rgb(84,104,44)',
+    'rgb(52,64,28)',
   ];
-  for (let i = 0; i < 84; i++) {
+  // 3 offset organic sub-lobes eliminate artificial round coaster edges
+  const lobes = [
+    { ox: -0.14, oy: -0.06, sc: 0.92 },
+    { ox: 0.16, oy: 0.04, sc: 0.88 },
+    { ox: 0.02, oy: -0.16, sc: 0.72 },
+  ];
+  for (let i = 0; i < 96; i++) {
+    const lobe = lobes[i % lobes.length];
     const a = hash1D(i * 19, 6421) * Math.PI * 2;
-    const rad = Math.pow(hash1D(i * 37, 6449), 0.65) * w * 0.36;
-    const px = cx + Math.cos(a) * rad * (0.9 + hash1D(i * 53, 6469) * 0.25);
-    const py = cy + Math.sin(a) * rad * (0.85 + hash1D(i * 71, 6481) * 0.25);
-    const rx = 14 + hash1D(i * 11, 6491) * 18;
-    const ry = 10 + hash1D(i * 17, 6521) * 14;
+    const rad = Math.pow(hash1D(i * 37, 6449), 0.70) * w * 0.28 * lobe.sc;
+    const px = cx + lobe.ox * w + Math.cos(a) * rad * (0.95 + hash1D(i * 53, 6469) * 0.35);
+    const py = cy + lobe.oy * h + Math.sin(a) * rad * (0.85 + hash1D(i * 71, 6481) * 0.35);
+    const rx = 10 + hash1D(i * 11, 6491) * 16;
+    const ry = 8 + hash1D(i * 17, 6521) * 12;
     ctx.fillStyle = palette[Math.floor(hash1D(i * 29, 6529) * palette.length) % palette.length];
     ctx.beginPath();
     ctx.ellipse(px, py, rx, ry, a * 0.5, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Sparse sunlit velvet moss tips
-  for (let i = 0; i < 42; i++) {
+  // Sparse pale sage-grey lichen & muted velvet moss tips
+  for (let i = 0; i < 38; i++) {
+    const lobe = lobes[i % lobes.length];
     const a = hash1D(i * 41, 6547) * Math.PI * 2;
-    const rad = Math.pow(hash1D(i * 61, 6553), 0.7) * w * 0.28;
-    const px = cx + Math.cos(a) * rad;
-    const py = cy + Math.sin(a) * rad;
-    ctx.fillStyle = i % 2 === 0 ? 'rgb(112,140,48)' : 'rgb(88,124,38)';
-    ctx.fillRect(px - 3, py - 3, 6, 6);
+    const rad = Math.pow(hash1D(i * 61, 6553), 0.72) * w * 0.24 * lobe.sc;
+    const px = cx + lobe.ox * w + Math.cos(a) * rad;
+    const py = cy + lobe.oy * h + Math.sin(a) * rad;
+    ctx.fillStyle = i % 5 === 0 ? 'rgb(112,118,100)' : i % 2 === 0 ? 'rgb(96,116,46)' : 'rgb(74,98,36)';
+    ctx.fillRect(px - 3, py - 3, 6, 5);
   }
   return downsampleAlphaCutout(hi, out, out);
 }
 
-/** Flat ground-lying cluster of fallen deciduous leaves (russet, ochre, chestnut, muted red, brown). */
+/** Irregular scattered drift of fallen deciduous leaves (muted russet, chestnut, umber, faded ochre; ragged feathered edges). */
 function buildLeafLitterTexture(): THREE.CanvasTexture {
   const out = 64;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
@@ -3557,38 +3565,60 @@ function buildLeafLitterTexture(): THREE.CanvasTexture {
   const cx = w * 0.5;
   const cy = h * 0.5;
   const leafColors = [
-    'rgb(142,92,38)',  // warm russet
-    'rgb(156,116,44)', // muted ochre gold
-    'rgb(122,64,34)',  // chestnut / muted rust-red
-    'rgb(96,68,36)',   // weathered brown
-    'rgb(78,56,30)',   // dark damp leaf
-    'rgb(108,88,38)',  // faded olive-amber
+    'rgb(122,82,38)',  // muted dry beech russet
+    'rgb(134,100,48)', // faded ochre-tan
+    'rgb(104,64,34)',  // chestnut
+    'rgb(84,58,32)',   // weathered brown
+    'rgb(64,46,26)',   // dark decayed leaf
+    'rgb(96,76,42)',   // aged umber-ochre
   ];
-  // Irregular humus-flecked leaf bed center (keeps organic transparent edges!)
-  for (let i = 0; i < 24; i++) {
+  const lobes = [
+    { ox: -0.15, oy: -0.05, sc: 1.0 },
+    { ox: 0.14, oy: 0.08, sc: 0.94 },
+    { ox: 0.06, oy: -0.15, sc: 0.78 },
+  ];
+  // Broken humus flecks underneath leaves (no solid circular coaster core)
+  for (let i = 0; i < 22; i++) {
+    const lobe = lobes[i % lobes.length];
     const a = hash1D(i * 23, 6607) * Math.PI * 2;
-    const r = Math.pow(hash1D(i * 43, 6619), 0.7) * w * 0.26;
-    ctx.fillStyle = i % 2 === 0 ? 'rgb(52,38,22)' : 'rgb(66,46,26)';
+    const r = Math.pow(hash1D(i * 43, 6619), 0.75) * w * 0.22 * lobe.sc;
+    ctx.fillStyle = i % 2 === 0 ? 'rgb(46,34,20)' : 'rgb(58,42,24)';
     ctx.beginPath();
-    ctx.ellipse(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 22, 16, a, 0, Math.PI * 2);
+    ctx.ellipse(cx + lobe.ox * w + Math.cos(a) * r, cy + lobe.oy * h + Math.sin(a) * r, 16, 11, a, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Distinct overlapping leaf silhouettes (no flat solid carpet!)
-  for (let i = 0; i < 48; i++) {
-    const a = hash1D(i * 19, 6637) * Math.PI * 2;
-    const r = Math.pow(hash1D(i * 31, 6653), 0.62) * w * 0.40;
+  // Tiny dark twigs threading through the drift
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 5; i++) {
+    const a = hash1D(i * 47, 6621) * Math.PI * 2;
+    const r = hash1D(i * 53, 6627) * w * 0.24;
     const px = cx + Math.cos(a) * r;
     const py = cy + Math.sin(a) * r;
+    const ang = hash1D(i * 67, 6631) * Math.PI;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgb(80,62,42)' : 'rgb(62,46,30)';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(px - Math.cos(ang) * 20, py - Math.sin(ang) * 20);
+    ctx.lineTo(px + Math.cos(ang) * 20, py + Math.sin(ang) * 20);
+    ctx.stroke();
+  }
+  // Smaller natural overlapping leaf silhouettes reaching unevenly toward edges
+  for (let i = 0; i < 74; i++) {
+    const lobe = lobes[i % lobes.length];
+    const a = hash1D(i * 19, 6637) * Math.PI * 2;
+    const r = Math.pow(hash1D(i * 31, 6653), 0.68) * w * 0.30 * lobe.sc;
+    const px = cx + lobe.ox * w + Math.cos(a) * r;
+    const py = cy + lobe.oy * h + Math.sin(a) * r;
     const rot = hash1D(i * 59, 6661) * Math.PI * 2;
-    const lLen = 14 + hash1D(i * 73, 6673) * 14;
-    const lWid = 7 + hash1D(i * 89, 6679) * 8;
+    const lLen = 9 + hash1D(i * 73, 6673) * 9;
+    const lWid = 5 + hash1D(i * 89, 6679) * 5;
     const col = leafColors[Math.floor(hash1D(i * 13, 6689) * leafColors.length) % leafColors.length];
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(rot);
-    ctx.fillStyle = 'rgb(34,24,14)';
+    ctx.fillStyle = 'rgb(30,22,13)';
     ctx.beginPath();
-    ctx.ellipse(2, 2, lLen, lWid, 0, 0, Math.PI * 2);
+    ctx.ellipse(1.5, 1.8, lLen, lWid, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = col;
     ctx.beginPath();
@@ -3597,18 +3627,18 @@ function buildLeafLitterTexture(): THREE.CanvasTexture {
     ctx.quadraticCurveTo(0, lWid * 1.15, -lLen, 0);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = 'rgb(64,44,24)';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgb(56,38,22)';
+    ctx.lineWidth = 2.0;
     ctx.beginPath();
-    ctx.moveTo(-lLen * 0.7, 0);
-    ctx.lineTo(lLen * 0.65, 0);
+    ctx.moveTo(-lLen * 0.65, 0);
+    ctx.lineTo(lLen * 0.6, 0);
     ctx.stroke();
     ctx.restore();
   }
   return downsampleAlphaCutout(hi, out, out);
 }
 
-/** Flat ground-lying conifer needle bed with chunky pine cones, dry twigs, and bark chips. */
+/** Irregular scattered conifer needle drift with weathered twigs and small low-res pine cones. */
 function buildConiferLitterTexture(): THREE.CanvasTexture {
   const out = 64;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
@@ -3616,65 +3646,80 @@ function buildConiferLitterTexture(): THREE.CanvasTexture {
   const h = hi.height;
   const cx = w * 0.5;
   const cy = h * 0.5;
-  // Irregular needle-duff base clumps
-  for (let i = 0; i < 20; i++) {
+  const lobes = [
+    { ox: -0.14, oy: -0.06, sc: 1.0 },
+    { ox: 0.15, oy: 0.05, sc: 0.92 },
+    { ox: -0.02, oy: 0.14, sc: 0.78 },
+  ];
+  // Broken irregular needle-duff base wisps
+  for (let i = 0; i < 18; i++) {
+    const lobe = lobes[i % lobes.length];
     const a = hash1D(i * 17, 6701) * Math.PI * 2;
-    const r = Math.pow(hash1D(i * 29, 6709), 0.72) * w * 0.28;
-    ctx.fillStyle = i % 2 === 0 ? 'rgb(58,40,24)' : 'rgb(74,52,28)';
+    const r = Math.pow(hash1D(i * 29, 6709), 0.76) * w * 0.22 * lobe.sc;
+    ctx.fillStyle = i % 2 === 0 ? 'rgb(54,38,22)' : 'rgb(68,48,26)';
     ctx.beginPath();
-    ctx.ellipse(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 22, 14, a, 0, Math.PI * 2);
+    ctx.ellipse(cx + lobe.ox * w + Math.cos(a) * r, cy + lobe.oy * h + Math.sin(a) * r, 16, 10, a, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Criss-crossing pine needles
+  // Dense wispy criss-crossing pine/spruce needles reaching irregularly outward
   ctx.lineCap = 'round';
-  for (let i = 0; i < 95; i++) {
+  for (let i = 0; i < 135; i++) {
+    const lobe = lobes[i % lobes.length];
     const a = hash1D(i * 37, 6719) * Math.PI * 2;
-    const r = Math.pow(hash1D(i * 53, 6733), 0.62) * w * 0.40;
-    const px = cx + Math.cos(a) * r;
-    const py = cy + Math.sin(a) * r;
+    const r = Math.pow(hash1D(i * 53, 6733), 0.65) * w * 0.31 * lobe.sc;
+    const px = cx + lobe.ox * w + Math.cos(a) * r;
+    const py = cy + lobe.oy * h + Math.sin(a) * r;
     const ang = hash1D(i * 71, 6737) * Math.PI;
-    const len = 14 + hash1D(i * 83, 6761) * 18;
-    ctx.strokeStyle = i % 3 === 0 ? 'rgb(122,82,42)' : i % 3 === 1 ? 'rgb(92,64,34)' : 'rgb(64,62,32)';
-    ctx.lineWidth = 4.2;
+    const len = 12 + hash1D(i * 83, 6761) * 18;
+    ctx.strokeStyle =
+      i % 4 === 0
+        ? 'rgb(122,88,48)'
+        : i % 4 === 1
+          ? 'rgb(96,68,36)'
+          : i % 4 === 2
+            ? 'rgb(74,54,30)'
+            : 'rgb(58,56,30)';
+    ctx.lineWidth = 3.8;
     ctx.beginPath();
     ctx.moveTo(px - Math.cos(ang) * len * 0.5, py - Math.sin(ang) * len * 0.5);
     ctx.lineTo(px + Math.cos(ang) * len * 0.5, py + Math.sin(ang) * len * 0.5);
     ctx.stroke();
   }
-  // Small dry twigs
+  // Small weathered dry twigs
   for (let i = 0; i < 6; i++) {
     const a = hash1D(i * 41, 6763) * Math.PI * 2;
-    const r = hash1D(i * 59, 6779) * w * 0.28;
+    const r = hash1D(i * 59, 6779) * w * 0.25;
     const px = cx + Math.cos(a) * r;
     const py = cy + Math.sin(a) * r;
     const ang = hash1D(i * 97, 6781) * Math.PI;
-    ctx.strokeStyle = 'rgb(88,68,46)';
-    ctx.lineWidth = 7;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgb(94,76,54)' : 'rgb(72,56,38)';
+    ctx.lineWidth = 5.5;
     ctx.beginPath();
-    ctx.moveTo(px - Math.cos(ang) * 28, py - Math.sin(ang) * 28);
-    ctx.lineTo(px + Math.cos(ang) * 28, py + Math.sin(ang) * 28);
+    ctx.moveTo(px - Math.cos(ang) * 24, py - Math.sin(ang) * 24);
+    ctx.lineTo(px + Math.cos(ang) * 24, py + Math.sin(ang) * 24);
     ctx.stroke();
   }
-  // 2 chunky pixelated pine cones resting on the needles
+  // 3 smaller weathered pine cones nestled naturally in the needles (never oversized props)
   const cones = [
-    { x: 0.36, y: 0.44, rot: -0.5, s: 1.0 },
-    { x: 0.64, y: 0.58, rot: 0.7, s: 0.85 },
+    { x: 0.34, y: 0.42, rot: -0.5, s: 0.62 },
+    { x: 0.63, y: 0.56, rot: 0.8, s: 0.56 },
+    { x: 0.49, y: 0.68, rot: 0.25, s: 0.50 },
   ];
   for (const cn of cones) {
     ctx.save();
     ctx.translate(cn.x * w, cn.y * h);
     ctx.rotate(cn.rot);
-    ctx.fillStyle = 'rgb(36,24,14)';
+    ctx.fillStyle = 'rgb(30,22,14)';
     ctx.beginPath();
-    ctx.ellipse(2, 3, 18 * cn.s, 11 * cn.s, 0, 0, Math.PI * 2);
+    ctx.ellipse(1.5, 2, 16 * cn.s, 9.5 * cn.s, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgb(98,64,36)';
+    ctx.fillStyle = 'rgb(86,62,40)';
     ctx.beginPath();
-    ctx.ellipse(0, 0, 17 * cn.s, 10 * cn.s, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 15 * cn.s, 9 * cn.s, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgb(136,94,52)';
+    ctx.fillStyle = 'rgb(118,90,60)';
     for (let k = -2; k <= 2; k++) {
-      ctx.fillRect(k * 6 * cn.s - 2, -4 * cn.s, 4 * cn.s, 7 * cn.s);
+      ctx.fillRect(k * 5 * cn.s - 1.5, -3.5 * cn.s, 3.2 * cn.s, 6 * cn.s);
     }
     ctx.restore();
   }
@@ -3730,40 +3775,52 @@ function buildWoodlandCloverTexture(): THREE.CanvasTexture {
   return downsampleAlphaCutout(hi, out, out);
 }
 
-/** Scattered bark fragments, snapped wood chips, small mossy pebbles, and twigs. */
+/** Scattered bark fragments, snapped wood chips, small mossy pebbles, and fine twigs (irregular spread). */
 function buildBarkDebrisTexture(): THREE.CanvasTexture {
   const out = 64;
   const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
   const w = hi.width;
   const h = hi.height;
-  // Bark slabs & wood chips
-  for (let i = 0; i < 14; i++) {
-    const rx = hash1D(i * 17, 6907);
-    const ry = hash1D(i * 31, 6911);
-    const px = w * (0.18 + rx * 0.64);
-    const py = h * (0.18 + ry * 0.64);
+  // Bark slabs & wood chips spread unevenly across the patch
+  for (let i = 0; i < 16; i++) {
+    const a = hash1D(i * 17, 6907) * Math.PI * 2;
+    const r = Math.pow(hash1D(i * 31, 6911), 0.68) * w * 0.36;
+    const px = w * 0.5 + Math.cos(a) * r;
+    const py = h * 0.5 + Math.sin(a) * r;
     const rot = hash1D(i * 47, 6917) * Math.PI * 2;
-    const lw = 14 + hash1D(i * 61, 6947) * 20;
-    const lh = 6 + hash1D(i * 73, 6949) * 8;
+    const lw = 11 + hash1D(i * 61, 6947) * 18;
+    const lh = 4 + hash1D(i * 73, 6949) * 7;
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(rot);
-    ctx.fillStyle = 'rgb(34,26,18)';
+    ctx.fillStyle = 'rgb(30,22,15)';
     ctx.fillRect(-lw * 0.5 + 2, -lh * 0.5 + 2, lw, lh);
-    ctx.fillStyle = i % 3 === 0 ? 'rgb(88,64,40)' : i % 3 === 1 ? 'rgb(68,50,34)' : 'rgb(108,82,52)';
+    ctx.fillStyle = i % 3 === 0 ? 'rgb(82,60,38)' : i % 3 === 1 ? 'rgb(64,48,32)' : 'rgb(98,74,48)';
     ctx.fillRect(-lw * 0.5, -lh * 0.5, lw, lh);
     if (i % 4 === 0) {
-      ctx.fillStyle = 'rgb(68,96,38)';
+      ctx.fillStyle = 'rgb(62,86,34)';
       ctx.fillRect(-lw * 0.35, -lh * 0.4, lw * 0.45, lh * 0.55);
     }
     ctx.restore();
   }
-  // Small woodland pebbles
-  for (let i = 0; i < 10; i++) {
-    const px = w * (0.20 + hash1D(i * 23, 6959) * 0.60);
-    const py = h * (0.20 + hash1D(i * 37, 6961) * 0.60);
-    const r = 6 + hash1D(i * 59, 6967) * 8;
-    ctx.fillStyle = i % 2 === 0 ? 'rgb(96,94,84)' : 'rgb(74,72,66)';
+  // Small woodland pebbles & fine snapped twigs
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const px = w * (0.16 + hash1D(i * 43, 6951) * 0.68);
+    const py = h * (0.16 + hash1D(i * 57, 6957) * 0.68);
+    const ang = hash1D(i * 71, 6959) * Math.PI;
+    ctx.strokeStyle = 'rgb(78,60,42)';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(px - Math.cos(ang) * 16, py - Math.sin(ang) * 16);
+    ctx.lineTo(px + Math.cos(ang) * 16, py + Math.sin(ang) * 16);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 9; i++) {
+    const px = w * (0.16 + hash1D(i * 23, 6959) * 0.68);
+    const py = h * (0.16 + hash1D(i * 37, 6961) * 0.68);
+    const r = 5 + hash1D(i * 59, 6967) * 7;
+    ctx.fillStyle = i % 2 === 0 ? 'rgb(92,90,80)' : 'rgb(70,68,62)';
     ctx.beginPath();
     ctx.ellipse(px, py, r * 1.15, r * 0.85, 0.3, 0, Math.PI * 2);
     ctx.fill();

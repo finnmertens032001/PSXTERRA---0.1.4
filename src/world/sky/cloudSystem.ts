@@ -260,6 +260,118 @@ export interface CloudImmersionState {
   verticalPos01: number;
 }
 
+export interface LayerWindVec {
+  vx: number;
+  vz: number;
+  speed: number;
+  veerRad: number;
+}
+
+export interface CloudSimBody {
+  id: number;
+  anchorIdx: number;
+  kind: CloudKind;
+  /** Wrapped world-space X (m). */
+  x: number;
+  /** Wrapped world-space Z (m). */
+  z: number;
+  /** Current horizontal advection velocity (m/s). */
+  vx: number;
+  vz: number;
+  /** Base height above local ground (m) — lifting condensation level. */
+  baseY: number;
+  /** Top height above local ground (m) — rises gently during convective uplift / collision merges. */
+  topY: number;
+  /** Live horizontal footprint radius (m). */
+  radiusM: number;
+  /** Initial anchor radius (m) for smooth upper-cap bounding and respawn. */
+  baseRadiusM: number;
+  /** Initial anchor height span (m). */
+  baseHeightM: number;
+  /** Normalized water-vapor/condensed mass (proportional to area × thickness). */
+  mass: number;
+  /** Local atmospheric moisture drive in [0..1]. */
+  moisture: number;
+  /** Convective uplift boost in [0..1] triggered by convergence & cloud collisions. */
+  convection01: number;
+  /** Downwind horizontal shear offset (m) applied to upper cloud crown / anvil. */
+  shearX: number;
+  shearZ: number;
+  /** Lifecycle normalized progress in [0..1]. */
+  lifePhase: number;
+  /** Rendered horizontal scale multiplier in [0..1.35] (0 when dissolved or absorbed). */
+  lifeScale: number;
+  /** Rendered vertical height multiplier in [0.42..1.38]. */
+  heightScale: number;
+  /** True when the cloud is visible (not resting or completely dissolved). */
+  active: boolean;
+  /** Number of collision merges absorbed in the current lifecycle. */
+  mergeCount: number;
+  /** Host cloud ID while smoothly coalescing into a larger neighbor (-1 otherwise). */
+  absorbedIntoId: number;
+  /** Cooldown remaining (s) while dormant before re-condensing in a moist convergence zone. */
+  dormantTimerS: number;
+}
+
+export interface CloudSimState {
+  seed: number;
+  simTimeSec: number;
+  totalMerges: number;
+  bodies: CloudSimBody[];
+}
+
+/**
+ * Evaluates realistic height-dependent wind shear & Ekman veering at altitude `altM` above local ground.
+ * - Speed grows smoothly from ~0.70× near surface stratus up to ~1.72× at cirrus level.
+ * - Direction veers clockwise smoothly with height (~0° low -> +15° cumulus -> +30° altocumulus -> +48° cirrus).
+ * - Adds gentle large-scale synoptic wave wobble so layers shear organically.
+ */
+export function evaluateLayerWindVec(
+  baseWindX: number,
+  baseWindZ: number,
+  altM: number,
+  timeSec = 0,
+): LayerWindVec {
+  const baseSpeed = Math.hypot(baseWindX, baseWindZ);
+  if (baseSpeed < 0.001) {
+    return { vx: 0, vz: 0, speed: 0, veerRad: 0 };
+  }
+  const hNorm = clamp((altM - 400) / 8400, 0, 1);
+  // Ekman spiral veering clockwise with height + subtle synoptic oscillation
+  const wave = Math.sin(timeSec * 0.0045 + hNorm * 3.1) * 0.07;
+  const veerRad = (0.04 + hNorm * 0.80) + wave;
+  const speedMul = 0.70 + Math.pow(hNorm, 0.85) * 1.02;
+
+  const cosV = Math.cos(veerRad);
+  const sinV = Math.sin(veerRad);
+  const vx = (baseWindX * cosV - baseWindZ * sinV) * speedMul;
+  const vz = (baseWindX * sinV + baseWindZ * cosV) * speedMul;
+  return {
+    vx,
+    vz,
+    speed: baseSpeed * speedMul,
+    veerRad,
+  };
+}
+
+/**
+ * Evaluates a smooth, moving synoptic moisture/convergence field in [0..1]
+ * across the 36 km sky domain. Moist bands support cloud condensation and
+ * vertical growth; dry subsidence pockets encourage natural evaporation.
+ */
+export function evaluateMoistureField(
+  x: number,
+  z: number,
+  timeSec: number,
+  seed: number,
+): number {
+  const s = (seed % 997) * 0.017;
+  const w1 = Math.sin(x * 0.00021 + z * 0.00014 - timeSec * 0.0032 + s);
+  const w2 = Math.cos(x * 0.00013 - z * 0.00024 + timeSec * 0.0021 + s * 1.7);
+  const w3 = Math.sin((x + z) * 0.00037 - timeSec * 0.0048 - s * 0.9);
+  return clamp(0.5 + w1 * 0.24 + w2 * 0.18 + w3 * 0.12, 0, 1);
+}
+
 /** Wraps a world coordinate seamlessly into [-domainM/2, +domainM/2]. */
 export function wrapCloudCoord(value: number, domainM = CLOUD_DOMAIN_M): number {
   const half = domainM * 0.5;
@@ -766,21 +878,408 @@ export function buildWorldCloudLayout(seed = 4111): WorldCloudLayout {
   };
 
   // Fog / low stratus & horizon twilight shelves (0.2 - 1.0 km)
-  addBatch('stratus', 22, seed + 1009, 640, 1420, 0.72, 220, 420);
+  addBatch('stratus', 22, seed + 1009, 760, 1620, 0.72, 220, 420);
   // Rolling stratocumulus blanket bars (0.65 - 2.35 km)
-  addBatch('stratocumulus', 34, seed + 1511, 780, 1620, 0.86, 200, 380);
-  // Main fair-weather cumulus field (base 0.8 - 2.0 km)
-  addBatch('cumulus', 62, seed + 2027, 420, 1120, 1.0, 160, 320);
-  // Towering cauliflower cumulus congestus (base 0.85 - 1.8 km, broad grounded tops up to 5.0 km)
-  addBatch('cumulus_tower', 18, seed + 2539, 640, 1240, 0.96, 180, 360);
+  addBatch('stratocumulus', 34, seed + 1511, 880, 1820, 0.86, 200, 380);
+  // Main fair-weather cumulus field (base 0.8 - 2.0 km) — wide flat-bottomed clouds
+  addBatch('cumulus', 62, seed + 2027, 560, 1280, 1.0, 160, 320);
+  // Towering cauliflower cumulus congestus (broad grounded bases so never vertical snowmen!)
+  addBatch('cumulus_tower', 18, seed + 2539, 980, 1680, 0.96, 180, 360);
   // Mid-altitude altocumulus banks (2 - 6 km)
-  addBatch('altocumulus', 44, seed + 3049, 540, 1280, 1.18, 220, 420);
+  addBatch('altocumulus', 44, seed + 3049, 640, 1460, 1.18, 220, 420);
   // High-altitude 3D cirrus tuft plumes (6 - 9.5 km)
-  addBatch('cirrus', 22, seed + 3571, 660, 1380, 1.38, 240, 460);
-  // Towering cumulonimbus anvil stacks (base ~1.1 km, massive grounded bases, tops up to 10 km)
-  addBatch('cumulonimbus', 8, seed + 4073, 1050, 1800, 0.90, 260, 480);
+  addBatch('cirrus', 22, seed + 3571, 760, 1520, 1.38, 240, 460);
+  // Towering cumulonimbus anvil stacks (massive broad bases + sheared tops up to 10 km)
+  addBatch('cumulonimbus', 8, seed + 4073, 1550, 2450, 0.90, 260, 480);
 
   return { anchors, totalPuffs, countsByKind };
+}
+
+function getKindMaxRadiusFactor(kind: CloudKind): number {
+  if (kind === 'cumulonimbus') return 1.55;
+  if (kind === 'cumulus_tower') return 1.48;
+  if (kind === 'stratocumulus' || kind === 'stratus') return 1.42;
+  return 1.38;
+}
+
+function getKindShearScale(kind: CloudKind): number {
+  if (kind === 'cumulonimbus') return 1.35;
+  if (kind === 'cumulus_tower') return 1.05;
+  if (kind === 'cumulus') return 0.65;
+  if (kind === 'cirrus') return 1.10;
+  return 0.40;
+}
+
+function areCloudLayersCompatible(a: CloudSimBody, b: CloudSimBody): boolean {
+  // Identical cloud species or overlapping vertical layers can collide & coalesce
+  if (a.kind === b.kind) return true;
+  const isConvA = a.kind === 'cumulus' || a.kind === 'cumulus_tower' || a.kind === 'cumulonimbus';
+  const isConvB = b.kind === 'cumulus' || b.kind === 'cumulus_tower' || b.kind === 'cumulonimbus';
+  if (isConvA && isConvB) {
+    return Math.abs(a.baseY - b.baseY) < 950;
+  }
+  const isLowA = a.kind === 'stratus' || a.kind === 'stratocumulus';
+  const isLowB = b.kind === 'stratus' || b.kind === 'stratocumulus';
+  if (isLowA && isLowB) {
+    return Math.abs(a.baseY - b.baseY) < 600;
+  }
+  return false;
+}
+
+/** Creates a deterministic dynamic cloud simulation from a static world layout. */
+export function createCloudSimulation(layout: WorldCloudLayout, seed = 4111): CloudSimState {
+  const bodies: CloudSimBody[] = layout.anchors.map((a, idx) => {
+    const heightM = Math.max(80, a.topY - a.baseY);
+    const area = a.radiusM * a.radiusM;
+    const initLife = evaluateCloudLifeState(a, 0);
+    return {
+      id: a.id,
+      anchorIdx: idx,
+      kind: a.kind,
+      x: a.x,
+      z: a.z,
+      vx: 0,
+      vz: 0,
+      baseY: a.baseY,
+      topY: a.topY,
+      radiusM: a.radiusM,
+      baseRadiusM: a.radiusM,
+      baseHeightM: heightM,
+      mass: Math.max(0.05, area * heightM * 1e-9),
+      moisture: 0.55,
+      convection01: 0,
+      shearX: 0,
+      shearZ: 0,
+      lifePhase: a.lifePhase0,
+      lifeScale: initLife.scale,
+      heightScale: initLife.heightScale,
+      active: initLife.active,
+      mergeCount: 0,
+      absorbedIntoId: -1,
+      dormantTimerS: 0,
+    };
+  });
+
+  return {
+    seed,
+    simTimeSec: 0,
+    totalMerges: 0,
+    bodies,
+  };
+}
+
+/**
+ * Advances the physical cloud simulation by `dt` seconds:
+ * - Layered Ekman wind shear advection & subtle turbulent drift
+ * - Moving moisture/convergence field governing condensation vs evaporation
+ * - Smooth cloud-to-cloud collisions & coalescence (area/mass transfer,
+ *   momentum blending, convective vertical uplift on merge!)
+ * - Upper-level wind-shear tilt computed from top-vs-base wind difference
+ * - Natural respawn in moist convergence zones after dissipation/absorption
+ */
+export function stepCloudSimulation(
+  sim: CloudSimState,
+  anchors: ReadonlyArray<WorldCloudAnchor>,
+  dt: number,
+  baseWindX: number,
+  baseWindZ: number,
+  coverage: number,
+  regime?: CloudRegime,
+  domainM = CLOUD_DOMAIN_M,
+): void {
+  const safeDt = clamp(dt, 0, 2.0);
+  if (safeDt <= 0) return;
+
+  sim.simTimeSec += safeDt;
+  const half = domainM * 0.5;
+  const bodies = sim.bodies;
+  const t = sim.simTimeSec;
+
+  // 1. Advect clouds with altitude-veered wind shear + evaluate moisture/lifecycle
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    const a = anchors[b.anchorIdx];
+    if (!a) continue;
+
+    // Dormant cloud waiting to re-condense in a moist convergence zone
+    if (b.dormantTimerS > 0) {
+      b.dormantTimerS -= safeDt;
+      b.active = false;
+      b.lifeScale = 0;
+      b.absorbedIntoId = -1;
+      if (b.dormantTimerS <= 0) {
+        // Re-seed in a fresh natural location favoring moist pockets
+        const pickSalt = sim.seed + b.id * 53 + Math.floor(t * 0.25) * 17;
+        let rx = (hash1D(b.id, pickSalt + 7) - 0.5) * domainM;
+        let rz = (hash1D(b.id, pickSalt + 19) - 0.5) * domainM;
+        let bestM = evaluateMoistureField(rx, rz, t, sim.seed);
+        for (let k = 1; k < 4; k++) {
+          const cx = (hash1D(b.id + k * 13, pickSalt + 31 + k * 11) - 0.5) * domainM;
+          const cz = (hash1D(b.id + k * 17, pickSalt + 47 + k * 13) - 0.5) * domainM;
+          const m = evaluateMoistureField(cx, cz, t, sim.seed);
+          if (m > bestM) {
+            bestM = m;
+            rx = cx;
+            rz = cz;
+          }
+        }
+        b.x = wrapCloudCoord(rx, domainM);
+        b.z = wrapCloudCoord(rz, domainM);
+        b.baseY = a.baseY;
+        b.topY = a.topY;
+        b.radiusM = b.baseRadiusM;
+        b.mass = Math.max(0.05, b.radiusM * b.radiusM * b.baseHeightM * 1e-9);
+        b.convection01 = 0;
+        b.mergeCount = 0;
+        b.lifePhase = 0.01;
+        b.dormantTimerS = 0;
+        b.absorbedIntoId = -1;
+      }
+      continue;
+    }
+
+    const midAlt = (b.baseY + b.topY) * 0.5;
+    const baseWind = evaluateLayerWindVec(baseWindX, baseWindZ, b.baseY, t);
+    const midWind = evaluateLayerWindVec(baseWindX, baseWindZ, midAlt, t);
+    const topWind = evaluateLayerWindVec(baseWindX, baseWindZ, b.topY, t);
+
+    // Subtle turbulent cross-wind curl unique to each cloud so neighbors gently converge & collide
+    const turbPhase = t * 0.018 + b.id * 1.73;
+    const turbSpeed = 3.2 + midWind.speed * 0.14;
+    const turbX = Math.sin(turbPhase) * turbSpeed + Math.cos(t * 0.009 + b.z * 0.00025) * 2.4;
+    const turbZ = Math.cos(turbPhase * 0.87 + 1.1) * turbSpeed + Math.sin(t * 0.008 + b.x * 0.00025) * 2.4;
+
+    const targetVx = midWind.vx + turbX;
+    const targetVz = midWind.vz + turbZ;
+    const inertia = clamp(safeDt * 0.32, 0.01, 1);
+    b.vx = lerp(b.vx, targetVx, inertia);
+    b.vz = lerp(b.vz, targetVz, inertia);
+
+    b.x = wrapCloudCoord(b.x + b.vx * safeDt, domainM);
+    b.z = wrapCloudCoord(b.z + b.vz * safeDt, domainM);
+
+    // Compute authentic downwind upper-crown/anvil wind-shear lean (top minus base)
+    const spanH = Math.max(80, b.topY - b.baseY);
+    const shearScale = getKindShearScale(b.kind);
+    const shearSpanFactor = clamp(spanH / 1600, 0.15, 1.35) * shearScale;
+    const targetShearX = clamp((topWind.vx - baseWind.vx) * 26 * shearSpanFactor, -b.radiusM * 0.95, b.radiusM * 0.95);
+    const targetShearZ = clamp((topWind.vz - baseWind.vz) * 26 * shearSpanFactor, -b.radiusM * 0.95, b.radiusM * 0.95);
+    const shearLerp = clamp(safeDt * 0.28, 0.01, 1);
+    b.shearX = lerp(b.shearX, targetShearX, shearLerp);
+    b.shearZ = lerp(b.shearZ, targetShearZ, shearLerp);
+
+    // Local moisture convergence modulates lifecycle growth vs evaporation
+    const rawM = evaluateMoistureField(b.x, b.z, t, sim.seed);
+    const covBoost = clamp((coverage - 0.35) * 0.45, -0.18, 0.32);
+    b.moisture = clamp(rawM + covBoost, 0, 1);
+
+    // If not currently being absorbed, advance organic lifecycle
+    if (b.absorbedIntoId === -1) {
+      const period = Math.max(60, a.lifePeriodS);
+      // Moist regions linger in mature billowing phase; dry regions evaporate faster
+      const rateMod = b.lifePhase < 0.22
+        ? lerp(0.75, 1.25, b.moisture)
+        : b.lifePhase > 0.65
+          ? lerp(1.35, 0.65, b.moisture)
+          : lerp(1.18, 0.72, b.moisture);
+      b.lifePhase += (safeDt / period) * rateMod;
+      if (b.lifePhase >= 1) {
+        b.lifePhase = 0;
+        b.dormantTimerS = 8 + hash1D(b.id, sim.seed + Math.floor(t) * 7) * 18;
+        b.active = false;
+        b.lifeScale = 0;
+        continue;
+      }
+
+      const grow = smoothstep(0.0, 0.18, b.lifePhase);
+      const dissolve = 1 - smoothstep(0.68, 0.88, b.lifePhase);
+      const env = grow * dissolve;
+      const morphAng = b.lifePhase * Math.PI * 2;
+      const breath = Math.sin(morphAng * 3.0) * 0.05 + Math.cos(morphAng * 2.0) * 0.03;
+
+      if (env <= 0.008) {
+        b.active = false;
+        b.lifeScale = 0;
+        b.heightScale = 0.42;
+      } else {
+        b.active = true;
+        b.lifeScale = clamp(env * (0.94 + breath), 0, 1.15);
+        const convBoost = 1 + b.convection01 * 0.28;
+        b.heightScale = clamp(lerp(0.50, 1.0, grow) * (1 + breath * 0.8) * convBoost, 0.42, 1.38);
+      }
+
+      // Gently relax collision uplift back toward ambient moisture equilibrium
+      b.convection01 = Math.max(0, b.convection01 - safeDt * 0.014);
+      const band = CLOUD_ALTITUDE_BANDS[b.kind];
+      const targetTop = clamp(b.baseY + b.baseHeightM * (1 + b.convection01 * 0.34), band.minTopM, band.maxTopM);
+      b.topY = lerp(b.topY, targetTop, clamp(safeDt * 0.18, 0.005, 1));
+    } else {
+      // Release stale coalescence link if host dissipated or separated
+      const host = bodies.find((h) => h.id === b.absorbedIntoId);
+      if (!host || !host.active || host.dormantTimerS > 0) {
+        b.absorbedIntoId = -1;
+      }
+    }
+  }
+
+  // 2. Smooth cloud-to-cloud collisions & coalescence (compatible layers merge organically!)
+  for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i];
+    if (!a.active || a.dormantTimerS > 0 || a.mass <= 0.01) continue;
+    const anchorA = anchors[a.anchorIdx];
+    if (regime && regime.weights[a.kind] < anchorA.appearThreshold) continue;
+
+    for (let j = i + 1; j < bodies.length; j++) {
+      const b = bodies[j];
+      if (!b.active || b.dormantTimerS > 0 || b.mass <= 0.01) continue;
+      if (b.absorbedIntoId !== -1 && b.absorbedIntoId !== a.id) continue;
+      if (a.absorbedIntoId !== -1 && a.absorbedIntoId !== b.id) continue;
+      const anchorB = anchors[b.anchorIdx];
+      if (regime && regime.weights[b.kind] < anchorB.appearThreshold) continue;
+
+      if (!areCloudLayersCompatible(a, b)) continue;
+
+      let dx = b.x - a.x;
+      let dz = b.z - a.z;
+      if (dx > half) dx -= domainM;
+      else if (dx < -half) dx += domainM;
+      if (dz > half) dz -= domainM;
+      else if (dz < -half) dz += domainM;
+
+      const touchR = (a.radiusM + b.radiusM) * 0.72;
+      if (Math.abs(dx) > touchR || Math.abs(dz) > touchR) continue;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > touchR * touchR) continue;
+
+      // Larger / already-hosting cloud absorbs the smaller donor smoothly
+      const host = a.absorbedIntoId === b.id ? b : b.absorbedIntoId === a.id ? a : a.mass >= b.mass ? a : b;
+      const donor = host === a ? b : a;
+      if (donor.absorbedIntoId === -1) {
+        donor.absorbedIntoId = host.id;
+      }
+
+      const dist = Math.sqrt(Math.max(1, distSq));
+      const overlap01 = clamp(1 - dist / Math.max(1, touchR), 0.05, 1);
+
+      // Gentle pull toward host center during coalescence
+      const pullX = (host === a ? -dx : dx) / dist;
+      const pullZ = (host === a ? -dz : dz) / dist;
+      donor.x = wrapCloudCoord(donor.x + pullX * Math.min(dist * 0.35, 14 * safeDt * (0.5 + overlap01)), domainM);
+      donor.z = wrapCloudCoord(donor.z + pullZ * Math.min(dist * 0.35, 14 * safeDt * (0.5 + overlap01)), domainM);
+
+      // Smooth mass & area transfer (no popping!)
+      const transferRate = clamp((0.12 + overlap01 * 0.24) * safeDt, 0, 0.45);
+      const dMass = donor.mass * transferRate;
+      const prevHostMass = host.mass;
+      host.mass += dMass;
+      donor.mass = Math.max(0, donor.mass - dMass);
+
+      // Blend horizontal momentum by mass conservation
+      const mBlend = clamp(dMass / Math.max(0.01, prevHostMass + dMass), 0, 0.35);
+      host.vx = lerp(host.vx, donor.vx, mBlend);
+      host.vz = lerp(host.vz, donor.vz, mBlend);
+
+      // Expand host radius smoothly conserving area, capped per cloud kind
+      const maxR = host.baseRadiusM * getKindMaxRadiusFactor(host.kind);
+      const donorAreaShare = donor.radiusM * donor.radiusM * transferRate * 0.58;
+      host.radiusM = Math.min(maxR, Math.sqrt(host.radiusM * host.radiusM + donorAreaShare));
+
+      // Collision uplift! Merging air parcels force upward convection (taller billowing tops)
+      const band = CLOUD_ALTITUDE_BANDS[host.kind];
+      host.convection01 = clamp(host.convection01 + transferRate * 0.85, 0, 1);
+      host.topY = Math.min(band.maxTopM, host.topY + (band.maxTopM - host.topY) * transferRate * 0.16);
+
+      // Smoothly shrink donor as its moisture joins host
+      const donorShrink = clamp(Math.sqrt(Math.max(0, donor.mass) / Math.max(0.01, donor.baseRadiusM * donor.baseRadiusM * donor.baseHeightM * 1e-9)), 0, 1);
+      donor.lifeScale = Math.min(donor.lifeScale, donorShrink);
+      donor.radiusM = Math.max(donor.baseRadiusM * 0.28, donor.baseRadiusM * (0.28 + 0.72 * donorShrink));
+
+      if (donor.mass <= 0.035 || donor.lifeScale <= 0.06) {
+        host.mergeCount += 1;
+        sim.totalMerges += 1;
+        donor.active = false;
+        donor.lifeScale = 0;
+        donor.absorbedIntoId = -1;
+        donor.dormantTimerS = 14 + hash1D(donor.id, sim.seed + sim.totalMerges * 29) * 24;
+      }
+    }
+  }
+}
+
+/**
+ * Evaluates camera immersion using live simulated cloud bodies (reflecting wind shear & merges).
+ */
+export function evaluateCloudImmersionFromSim(
+  camPos: { x: number; y: number; z: number },
+  sim: CloudSimState,
+  anchors: ReadonlyArray<WorldCloudAnchor>,
+  baseElevM: number,
+  regime: CloudRegime,
+  domainM = CLOUD_DOMAIN_M,
+): CloudImmersionState {
+  const half = domainM * 0.5;
+  let maxDensity = 0;
+  let nearHalo = 0;
+  let insideKind: CloudKind | null = null;
+  let verticalPos01 = 0.5;
+
+  for (let i = 0; i < sim.bodies.length; i++) {
+    const b = sim.bodies[i];
+    const a = anchors[b.anchorIdx];
+    if (!a || !b.active || b.lifeScale <= 0.02) continue;
+    if (regime.weights[b.kind] < a.appearThreshold) continue;
+
+    let dx = b.x - camPos.x;
+    let dz = b.z - camPos.z;
+    if (dx > half) dx -= domainM;
+    else if (dx < -half) dx += domainM;
+    if (dz > half) dz -= domainM;
+    else if (dz < -half) dz += domainM;
+
+    const rEff = b.radiusM * Math.max(a.stretchX, a.stretchZ) * Math.max(0.65, b.lifeScale) * 1.08;
+    const hBase = baseElevM + b.baseY;
+    const hSpan = Math.max(120, (b.topY - b.baseY) * b.heightScale);
+    const hTop = hBase + hSpan;
+
+    const pad = rEff * 0.45 + 160;
+    if (Math.abs(dx) > rEff + pad || Math.abs(dz) > rEff + pad) continue;
+    if (camPos.y < hBase - 140 || camPos.y > hTop + 160) continue;
+
+    const distXZ = Math.hypot(dx, dz);
+    const horizCore = 1 - smoothstep(rEff * 0.35, rEff * 1.05, distXZ);
+    const horizHalo = 1 - smoothstep(rEff * 0.55, rEff * 1.38, distXZ);
+
+    const vFrac = clamp((camPos.y - hBase) / hSpan, 0, 1);
+    const vertCore = smoothstep(-0.08, 0.16, vFrac) * (1 - smoothstep(0.84, 1.08, vFrac));
+    const vertHalo = smoothstep(-0.22, 0.12, vFrac) * (1 - smoothstep(0.88, 1.22, vFrac));
+
+    const kindDensityBoost = b.kind === 'cumulonimbus' ? 1.0 : b.kind === 'stratus' ? 0.68 : 0.88;
+    const d = horizCore * vertCore * kindDensityBoost * clamp(b.lifeScale, 0, 1);
+    const h = horizHalo * vertHalo * clamp(b.lifeScale, 0, 1);
+
+    if (h > nearHalo) nearHalo = h;
+    if (d > maxDensity) {
+      maxDensity = d;
+      insideKind = b.kind;
+      verticalPos01 = vFrac;
+    }
+  }
+
+  const altAboveGround = camPos.y - baseElevM;
+  const deckPresence = clamp(
+    regime.weights.stratocumulus * 0.55 + regime.weights.cumulus * 0.65 + regime.weights.stratus * 0.35,
+    0,
+    1,
+  );
+  const seaAboveFactor = smoothstep(1850, 3400, altAboveGround) * smoothstep(0.12, 0.48, deckPresence);
+
+  return {
+    density: clamp(maxDensity, 0, 0.92),
+    wispFactor: clamp(Math.max(nearHalo * 0.95, maxDensity * 1.0), 0, 1),
+    seaAboveFactor,
+    insideKind,
+    verticalPos01,
+  };
 }
 
 /**

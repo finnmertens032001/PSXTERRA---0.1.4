@@ -2,7 +2,11 @@
  * Procedural low-resolution PS1 cloud textures (nearest-filtered, quantized
  * shade bands, dithered edges) with multi-channel layer maps (cirrus mare's-tails,
  * mackerel altocumulus ripples, lenticular veil, stratocumulus bars), 4x4 puff
- * atlas (16 shapes), and 2x2 impostor silhouette atlas.
+ * atlas (16 flat-bottomed organic shapes), and 2x2 impostor silhouette atlas.
+ *
+ * NOTE: Three.js DataTexture defaults to `flipY = false`, so `ly = 0` maps to
+ * `uv.y = 0` (cloud BOTTOM / lifting condensation level) and `ly = size - 1`
+ * maps to `uv.y = 1` (cloud TOP / sunlit dome).
  */
 
 import * as THREE from 'three';
@@ -39,6 +43,20 @@ function tileableValueNoise(
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
+function fbmTileable(u: number, v: number, basePeriod: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let o = 0; o < 3; o++) {
+    sum += tileableValueNoise(u * p, v * p, p, seed + o * 41) * amp;
+    norm += amp;
+    amp *= 0.5;
+    p *= 2;
+  }
+  return sum / norm;
+}
+
 export function buildTileableCloudNoiseTex(size: number, seed: number, basePeriod: number): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
@@ -70,31 +88,164 @@ export function buildTileableCloudNoiseTex(size: number, seed: number, basePerio
   return tex;
 }
 
+interface ImpostorLobe {
+  /** Normalized horizontal center in [-1..1]. */
+  x: number;
+  /** Normalized vertical center in [0..1] (0 = flat base, 1 = top). */
+  y: number;
+  /** Horizontal radius. */
+  rx: number;
+  /** Vertical radius. */
+  ry: number;
+}
+
+interface ImpostorSpec {
+  baseY: number;
+  flatCut: number;
+  noiseAmp: number;
+  noisePeriod: number;
+  seed: number;
+  lobes: ImpostorLobe[];
+}
+
+/**
+ * Pure 2x2 impostor silhouette specs built from overlapping flat-bottomed
+ * convective domes (ZERO polar sine-star harmonics).
+ *
+ * Tile 0: wide flat-bottomed fair-weather cumulus (~2.6:1 horizontal profile)
+ * Tile 1: broad horizontal stratocumulus roll / horizon shelf (~4.0:1)
+ * Tile 2: mature congestus / anvil storm silhouette (broad grounded base, billowing dome, wind-sheared upper shelf)
+ * Tile 3: thin wispy altocumulus / lenticular ridge
+ */
+const IMPOSTOR_SPECS: readonly ImpostorSpec[] = [
+  // 0: Fair-weather cumulus — broad flat base, asymmetric bubbling crown
+  {
+    baseY: 0.14,
+    flatCut: 0.13,
+    noiseAmp: 0.14,
+    noisePeriod: 5,
+    seed: 1103,
+    lobes: [
+      { x: -0.50, y: 0.28, rx: 0.34, ry: 0.18 },
+      { x: -0.22, y: 0.38, rx: 0.38, ry: 0.27 },
+      { x: 0.08, y: 0.44, rx: 0.40, ry: 0.32 },
+      { x: 0.38, y: 0.34, rx: 0.34, ry: 0.23 },
+      { x: 0.62, y: 0.26, rx: 0.24, ry: 0.15 },
+      { x: -0.02, y: 0.56, rx: 0.24, ry: 0.20 },
+    ],
+  },
+  // 1: Wide horizontal stratocumulus bar / sea-of-clouds roll
+  {
+    baseY: 0.20,
+    flatCut: 0.19,
+    noiseAmp: 0.12,
+    noisePeriod: 6,
+    seed: 2213,
+    lobes: [
+      { x: -0.66, y: 0.30, rx: 0.26, ry: 0.12 },
+      { x: -0.34, y: 0.35, rx: 0.34, ry: 0.17 },
+      { x: 0.02, y: 0.38, rx: 0.38, ry: 0.19 },
+      { x: 0.36, y: 0.34, rx: 0.34, ry: 0.16 },
+      { x: 0.66, y: 0.29, rx: 0.25, ry: 0.11 },
+    ],
+  },
+  // 2: Broad cumulus congestus / wind-sheared anvil silhouette (wide stable base!)
+  {
+    baseY: 0.10,
+    flatCut: 0.09,
+    noiseAmp: 0.13,
+    noisePeriod: 5,
+    seed: 3329,
+    lobes: [
+      // Broad grounded LCL base skirt
+      { x: -0.52, y: 0.24, rx: 0.36, ry: 0.18 },
+      { x: -0.14, y: 0.26, rx: 0.44, ry: 0.20 },
+      { x: 0.26, y: 0.26, rx: 0.44, ry: 0.20 },
+      { x: 0.56, y: 0.23, rx: 0.30, ry: 0.16 },
+      // Mid convective shoulders (wider than tall)
+      { x: -0.26, y: 0.44, rx: 0.38, ry: 0.24 },
+      { x: 0.14, y: 0.48, rx: 0.40, ry: 0.27 },
+      { x: 0.40, y: 0.42, rx: 0.30, ry: 0.20 },
+      // Upper cauliflower dome slightly sheared downwind (+x)
+      { x: 0.02, y: 0.66, rx: 0.32, ry: 0.21 },
+      { x: 0.26, y: 0.68, rx: 0.34, ry: 0.19 },
+      // Anvil / cirrus outflow shelf leaning slightly downwind
+      { x: 0.48, y: 0.72, rx: 0.34, ry: 0.12 },
+    ],
+  },
+  // 3: Thin wispy altocumulus / lenticular wave ridge
+  {
+    baseY: 0.26,
+    flatCut: 0.24,
+    noiseAmp: 0.15,
+    noisePeriod: 6,
+    seed: 4441,
+    lobes: [
+      { x: -0.62, y: 0.38, rx: 0.28, ry: 0.12 },
+      { x: -0.26, y: 0.45, rx: 0.34, ry: 0.16 },
+      { x: 0.12, y: 0.47, rx: 0.36, ry: 0.18 },
+      { x: 0.50, y: 0.41, rx: 0.32, ry: 0.13 },
+    ],
+  },
+];
+
+/** Evaluates normalized density [0..1] for one impostor tile at (nx in [-1..1], vy in [0..1 bottom..top]). */
+export function evaluateImpostorTileDensity(tileIdx: number, nx: number, vy: number): number {
+  const sp = IMPOSTOR_SPECS[Math.max(0, Math.min(IMPOSTOR_SPECS.length - 1, tileIdx))];
+  // Smooth-max overlapping flat-bottomed convective ellipses (no polar star spikes!)
+  let field = 0;
+  for (let k = 0; k < sp.lobes.length; k++) {
+    const lb = sp.lobes[k];
+    const dx = (nx - lb.x) / lb.rx;
+    const dy = (vy - lb.y) / lb.ry;
+    const d = Math.hypot(dx, dy);
+    const val = Math.max(0, 1 - d);
+    // Soft union keeps rounded cauliflower crests without pinching crevices
+    if (val > field) {
+      field = val + field * 0.16;
+    } else {
+      field = field + val * 0.16;
+    }
+  }
+  field = Math.min(1.25, field);
+
+  // Subtle FBM edge breakup along upper domes (calmer near flat LCL base)
+  const u = (nx * 0.5 + 0.5);
+  const fbm = fbmTileable(u, vy, sp.noisePeriod, sp.seed);
+  const upperMask = Math.max(0, Math.min(1, (vy - sp.baseY) / 0.22));
+  field += (fbm - 0.5) * sp.noiseAmp * (0.35 + upperMask * 0.95);
+
+  // Flat lifting condensation level (LCL) base cut — realistic level undersides, zero dangling legs!
+  if (vy < sp.flatCut) {
+    const below = (sp.flatCut - vy) / 0.055;
+    field -= below * below * 0.92;
+  }
+
+  // Softly taper near horizontal edges so tile borders are always empty
+  const sideDist = Math.abs(nx);
+  if (sideDist > 0.78) {
+    field -= (sideDist - 0.78) * 3.8;
+  }
+  if (vy > 0.88) {
+    field -= (vy - 0.88) * 6.5;
+  }
+
+  return Math.max(0, Math.min(1, field));
+}
+
 /**
  * Low-res 2×2 atlas (128×128 total, 64×64 per tile) of 4 distinct PS1
- * nearest-filtered distant cloud silhouettes:
- * 0 = cumulus crown, 1 = wide stratocumulus bar, 2 = towering congestus, 3 = wispy altocumulus ridge.
+ * nearest-filtered distant cloud silhouettes built from flat-bottomed FBM lobes:
+ * 0 = cumulus crown, 1 = wide stratocumulus bar, 2 = broad congestus/anvil, 3 = wispy altocumulus ridge.
  */
 export function buildCloudPuffImpostorTex(tileSize = 64): THREE.DataTexture {
   const atlasSize = tileSize * 2;
   const data = new Uint8Array(atlasSize * atlasSize * 4);
 
-  const specs = [
-    // 0: classic lumpy cumulus crown
-    { sx: 0.45, sy: 0.35, cy: 0.55, flat: 1.45, lobes: 5.0, warp: 0.12, seed: 11 },
-    // 1: wide horizontal stratocumulus / anvil bar
-    { sx: 0.48, sy: 0.24, cy: 0.58, flat: 1.85, lobes: 4.0, warp: 0.15, seed: 29 },
-    // 2: towering cauliflower congestus
-    { sx: 0.40, sy: 0.42, cy: 0.52, flat: 1.25, lobes: 6.0, warp: 0.14, seed: 47 },
-    // 3: broken wispy altocumulus / lenticular ridge
-    { sx: 0.48, sy: 0.28, cy: 0.52, flat: 0.95, lobes: 7.0, warp: 0.18, seed: 67 },
-  ];
-
   for (let ty = 0; ty < 2; ty++) {
     for (let tx = 0; tx < 2; tx++) {
-      const sp = specs[ty * 2 + tx];
-      const cx = tileSize * 0.5;
-      const cy = tileSize * sp.cy;
+      const tileIdx = ty * 2 + tx;
+      const sp = IMPOSTOR_SPECS[tileIdx];
       for (let ly = 0; ly < tileSize; ly++) {
         for (let lx = 0; lx < tileSize; lx++) {
           const ax = tx * tileSize + lx;
@@ -109,24 +260,21 @@ export function buildCloudPuffImpostorTex(tileSize = 64): THREE.DataTexture {
             continue;
           }
 
-          const nx = (lx - cx) / (tileSize * sp.sx);
-          const ny = (ly - cy) / (tileSize * sp.sy);
-          const botBias = ny > 0.14 ? (ny - 0.14) * sp.flat : 0;
-          const angle = Math.atan2(ny, nx);
-          const wobble =
-            Math.sin(angle * sp.lobes + sp.seed * 0.1) * sp.warp +
-            Math.cos(angle * 3.0 - sp.seed * 0.07) * 0.09 +
-            Math.sin(angle * 7.0 + 1.9) * 0.05;
-          const nNoise = tileableValueNoise((lx / tileSize) * 6, (ly / tileSize) * 6, 6, 6000 + sp.seed);
-          const d = Math.hypot(nx, ny + botBias) + wobble + (nNoise - 0.5) * 0.12;
-          const edge = 1.0 - Math.max(0, Math.min(1, (d - 0.54) / 0.40));
-          const b = BAYER4[(ay & 3) * 4 + (ax & 3)] / 16 - 0.5;
-          const alpha = edge + b * 0.18 > 0.30 ? 255 : 0;
+          // nx in [-1..1], vy in [0..1] where 0 = BOTTOM (LCL base), 1 = TOP (crown)
+          const nx = ((lx + 0.5) / tileSize) * 2 - 1;
+          const vy = (ly + 0.5) / tileSize;
+          const density = evaluateImpostorTileDensity(tileIdx, nx, vy);
 
-          const h = Math.max(0, Math.min(1, 0.56 - ny * 0.65));
-          const band = Math.round(Math.max(0, Math.min(1, h + b * 0.14)) * 3) / 3;
-          const shade = Math.round((0.38 + band * 0.62) * 255);
-          const rim = edge > 0.08 && edge < 0.74 && ny < 0.22 ? 255 : 0;
+          const b = BAYER4[(ay & 3) * 4 + (ax & 3)] / 16 - 0.5;
+          const alpha = density + b * 0.14 > 0.27 ? 255 : 0;
+
+          // Brighter on top domes (high vy), darker on flat shaded underside (near baseY)
+          const hNorm = Math.max(0, Math.min(1, (vy - sp.flatCut) / Math.max(0.25, 0.80 - sp.flatCut)));
+          const domeShade = Math.max(0, Math.min(1, hNorm * 0.78 + density * 0.28 - 0.08));
+          const band = Math.round(Math.max(0, Math.min(1, domeShade + b * 0.14)) * 3) / 3;
+          const shade = Math.round((0.36 + band * 0.64) * 255);
+          // Rim scattering highlights the upper sunlit edges
+          const rim = density > 0.20 && density < 0.62 && vy > sp.flatCut + 0.10 ? 255 : 0;
 
           data[idx] = shade;
           data[idx + 1] = rim;
@@ -319,13 +467,14 @@ interface PuffVariantSpec {
   sy: number;
   seed: number;
   flatBot: number;
+  /** Positive oy = upper dome (+v), negative oy = lower flat base (-v). */
   lobes: Array<{ ox: number; oy: number; r: number }>;
 }
 
 /**
- * Low-res 4×4 atlas (128×128 total, 32×32 per tile) of 16 distinct irregular PS1
- * cloud puff shapes covering cumulus crowns, stratocumulus bars, ragged storm skirts,
- * and feathery cirrus/altocumulus tufts.
+ * Low-res 4×4 atlas (128×128 total, 32×32 per tile) of 16 distinct flat-bottomed
+ * PS1 cloud puff shapes covering cumulus crowns, stratocumulus bars, billowing
+ * congestus domes, and feathery cirrus/altocumulus tufts.
  * - R: density (strictly 0 on 2px outer border so quad edges are invisible)
  * - G: subtle shade grit (0.90..1.0)
  */
@@ -334,75 +483,76 @@ export function buildCloudPuffAtlasTex(tileSize = 32): THREE.DataTexture {
   const atlasSize = tileSize * cols;
   const data = new Uint8Array(atlasSize * atlasSize * 4);
 
+  // Positive oy = TOP billowing crown; negative oy = BOTTOM flat LCL base
   const variants: PuffVariantSpec[] = [
-    // Row 0: Classic fluffy cumulus puffs (0..3)
-    { sx: 0.96, sy: 0.98, seed: 3101, flatBot: 0.22, lobes: [
-      { ox: 0.0, oy: 0.0, r: 0.68 }, { ox: -0.26, oy: 0.06, r: 0.52 },
-      { ox: 0.26, oy: 0.06, r: 0.52 }, { ox: -0.04, oy: -0.22, r: 0.48 },
+    // Row 0: Classic flat-bottomed fluffy cumulus puffs (0..3)
+    { sx: 0.94, sy: 1.06, seed: 3101, flatBot: 0.42, lobes: [
+      { ox: 0.0, oy: 0.02, r: 0.66 }, { ox: -0.28, oy: -0.06, r: 0.52 },
+      { ox: 0.28, oy: -0.06, r: 0.52 }, { ox: -0.04, oy: 0.24, r: 0.46 },
     ] },
-    { sx: 0.98, sy: 0.96, seed: 3209, flatBot: 0.16, lobes: [
-      { ox: -0.04, oy: 0.04, r: 0.64 }, { ox: 0.22, oy: -0.10, r: 0.52 },
-      { ox: -0.24, oy: -0.10, r: 0.48 }, { ox: 0.02, oy: -0.24, r: 0.46 },
-      { ox: 0.20, oy: 0.14, r: 0.46 },
+    { sx: 0.96, sy: 1.04, seed: 3209, flatBot: 0.36, lobes: [
+      { ox: -0.04, oy: -0.04, r: 0.64 }, { ox: 0.24, oy: 0.08, r: 0.50 },
+      { ox: -0.24, oy: 0.10, r: 0.48 }, { ox: 0.02, oy: 0.26, r: 0.44 },
+      { ox: 0.20, oy: -0.10, r: 0.46 },
     ] },
-    { sx: 0.92, sy: 1.06, seed: 3313, flatBot: 0.26, lobes: [
-      { ox: 0.0, oy: 0.04, r: 0.66 }, { ox: -0.28, oy: 0.04, r: 0.50 },
-      { ox: 0.28, oy: 0.04, r: 0.50 }, { ox: 0.06, oy: -0.18, r: 0.46 },
+    { sx: 0.90, sy: 1.12, seed: 3313, flatBot: 0.46, lobes: [
+      { ox: 0.0, oy: -0.04, r: 0.66 }, { ox: -0.30, oy: -0.06, r: 0.50 },
+      { ox: 0.30, oy: -0.06, r: 0.50 }, { ox: 0.08, oy: 0.18, r: 0.46 },
     ] },
-    { sx: 1.00, sy: 1.00, seed: 3433, flatBot: 0.14, lobes: [
-      { ox: 0.02, oy: 0.0, r: 0.64 }, { ox: -0.22, oy: 0.12, r: 0.48 },
-      { ox: 0.24, oy: -0.06, r: 0.46 }, { ox: -0.12, oy: -0.20, r: 0.48 },
+    { sx: 0.96, sy: 1.06, seed: 3433, flatBot: 0.34, lobes: [
+      { ox: 0.02, oy: 0.0, r: 0.64 }, { ox: -0.24, oy: -0.10, r: 0.48 },
+      { ox: 0.24, oy: 0.06, r: 0.46 }, { ox: -0.12, oy: 0.22, r: 0.46 },
     ] },
-    // Row 1: Stratocumulus shelves & gentle flat-bottomed banks (4..7)
-    { sx: 0.90, sy: 1.12, seed: 3517, flatBot: 0.30, lobes: [
-      { ox: 0.0, oy: 0.06, r: 0.64 }, { ox: -0.32, oy: 0.06, r: 0.52 },
-      { ox: 0.32, oy: 0.04, r: 0.52 }, { ox: 0.04, oy: -0.14, r: 0.46 },
+    // Row 1: Wide stratocumulus shelves & level bases (4..7)
+    { sx: 0.88, sy: 1.18, seed: 3517, flatBot: 0.54, lobes: [
+      { ox: 0.0, oy: -0.04, r: 0.64 }, { ox: -0.34, oy: -0.06, r: 0.52 },
+      { ox: 0.34, oy: -0.04, r: 0.52 }, { ox: 0.04, oy: 0.16, r: 0.44 },
     ] },
-    { sx: 0.92, sy: 1.10, seed: 3623, flatBot: 0.28, lobes: [
-      { ox: -0.16, oy: 0.02, r: 0.60 }, { ox: 0.20, oy: 0.04, r: 0.58 },
-      { ox: -0.36, oy: 0.08, r: 0.44 }, { ox: 0.36, oy: 0.08, r: 0.44 },
+    { sx: 0.90, sy: 1.16, seed: 3623, flatBot: 0.52, lobes: [
+      { ox: -0.18, oy: -0.02, r: 0.60 }, { ox: 0.20, oy: -0.04, r: 0.58 },
+      { ox: -0.38, oy: -0.08, r: 0.44 }, { ox: 0.38, oy: -0.08, r: 0.44 },
     ] },
-    { sx: 0.96, sy: 1.06, seed: 3739, flatBot: 0.24, lobes: [
-      { ox: 0.0, oy: 0.08, r: 0.64 }, { ox: -0.26, oy: 0.0, r: 0.50 },
-      { ox: 0.24, oy: -0.08, r: 0.48 }, { ox: -0.06, oy: -0.20, r: 0.44 },
+    { sx: 0.92, sy: 1.14, seed: 3739, flatBot: 0.48, lobes: [
+      { ox: 0.0, oy: -0.08, r: 0.64 }, { ox: -0.26, oy: 0.0, r: 0.50 },
+      { ox: 0.24, oy: 0.06, r: 0.48 }, { ox: -0.06, oy: 0.20, r: 0.44 },
     ] },
-    { sx: 0.94, sy: 1.10, seed: 3847, flatBot: 0.32, lobes: [
-      { ox: -0.10, oy: 0.06, r: 0.62 }, { ox: 0.18, oy: 0.06, r: 0.60 },
-      { ox: 0.02, oy: -0.16, r: 0.52 },
+    { sx: 0.90, sy: 1.18, seed: 3847, flatBot: 0.56, lobes: [
+      { ox: -0.12, oy: -0.06, r: 0.62 }, { ox: 0.20, oy: -0.06, r: 0.60 },
+      { ox: 0.02, oy: 0.16, r: 0.48 },
     ] },
     // Row 2: Cohesive altocumulus puffs & soft wispy cirrus tufts (8..11)
-    { sx: 0.92, sy: 1.16, seed: 3943, flatBot: 0.12, lobes: [
-      { ox: -0.24, oy: -0.02, r: 0.54 }, { ox: 0.04, oy: 0.0, r: 0.58 },
-      { ox: 0.28, oy: 0.04, r: 0.50 },
+    { sx: 0.88, sy: 1.24, seed: 3943, flatBot: 0.26, lobes: [
+      { ox: -0.26, oy: 0.02, r: 0.52 }, { ox: 0.04, oy: 0.0, r: 0.56 },
+      { ox: 0.30, oy: -0.04, r: 0.48 },
     ] },
-    { sx: 0.96, sy: 1.08, seed: 4051, flatBot: 0.12, lobes: [
-      { ox: -0.20, oy: 0.08, r: 0.50 }, { ox: 0.16, oy: -0.08, r: 0.52 },
-      { ox: -0.06, oy: -0.08, r: 0.52 }, { ox: 0.22, oy: 0.10, r: 0.46 },
+    { sx: 0.92, sy: 1.16, seed: 4051, flatBot: 0.24, lobes: [
+      { ox: -0.22, oy: -0.06, r: 0.48 }, { ox: 0.18, oy: 0.08, r: 0.50 },
+      { ox: -0.06, oy: 0.06, r: 0.52 }, { ox: 0.24, oy: -0.08, r: 0.46 },
     ] },
-    { sx: 0.90, sy: 1.18, seed: 4159, flatBot: 0.10, lobes: [
-      { ox: -0.26, oy: -0.04, r: 0.52 }, { ox: 0.0, oy: 0.0, r: 0.56 },
-      { ox: 0.28, oy: 0.04, r: 0.50 }, { ox: -0.08, oy: 0.12, r: 0.44 },
+    { sx: 0.86, sy: 1.26, seed: 4159, flatBot: 0.22, lobes: [
+      { ox: -0.28, oy: 0.02, r: 0.52 }, { ox: 0.0, oy: 0.0, r: 0.56 },
+      { ox: 0.28, oy: -0.02, r: 0.50 }, { ox: -0.08, oy: -0.08, r: 0.42 },
     ] },
-    { sx: 0.94, sy: 1.12, seed: 4261, flatBot: 0.14, lobes: [
-      { ox: 0.02, oy: 0.0, r: 0.60 }, { ox: -0.26, oy: -0.02, r: 0.48 },
-      { ox: 0.28, oy: 0.02, r: 0.48 },
+    { sx: 0.90, sy: 1.20, seed: 4261, flatBot: 0.28, lobes: [
+      { ox: 0.02, oy: 0.0, r: 0.58 }, { ox: -0.28, oy: 0.02, r: 0.48 },
+      { ox: 0.30, oy: -0.02, r: 0.48 },
     ] },
-    // Row 3: Dense billowing congestus domes & anvil crowns (12..15)
-    { sx: 1.00, sy: 0.92, seed: 4373, flatBot: 0.16, lobes: [
-      { ox: 0.0, oy: -0.08, r: 0.66 }, { ox: -0.22, oy: 0.08, r: 0.54 },
-      { ox: 0.22, oy: 0.08, r: 0.54 }, { ox: 0.0, oy: -0.26, r: 0.48 },
+    // Row 3: Broad billowing congestus domes & rounded anvil crowns (12..15)
+    { sx: 0.96, sy: 1.02, seed: 4373, flatBot: 0.32, lobes: [
+      { ox: 0.0, oy: 0.06, r: 0.66 }, { ox: -0.24, oy: -0.08, r: 0.54 },
+      { ox: 0.24, oy: -0.08, r: 0.54 }, { ox: 0.0, oy: 0.24, r: 0.46 },
     ] },
-    { sx: 0.94, sy: 1.04, seed: 4481, flatBot: 0.20, lobes: [
-      { ox: -0.10, oy: -0.04, r: 0.64 }, { ox: 0.22, oy: 0.02, r: 0.54 },
-      { ox: -0.26, oy: 0.10, r: 0.48 }, { ox: 0.06, oy: -0.22, r: 0.50 },
+    { sx: 0.92, sy: 1.08, seed: 4481, flatBot: 0.36, lobes: [
+      { ox: -0.10, oy: 0.04, r: 0.64 }, { ox: 0.24, oy: -0.02, r: 0.54 },
+      { ox: -0.26, oy: -0.10, r: 0.48 }, { ox: 0.08, oy: 0.22, r: 0.48 },
     ] },
-    { sx: 0.98, sy: 1.00, seed: 4591, flatBot: 0.14, lobes: [
-      { ox: -0.16, oy: -0.10, r: 0.56 }, { ox: 0.18, oy: -0.08, r: 0.56 },
-      { ox: 0.0, oy: 0.12, r: 0.56 }, { ox: -0.26, oy: 0.10, r: 0.44 },
+    { sx: 0.94, sy: 1.06, seed: 4591, flatBot: 0.30, lobes: [
+      { ox: -0.18, oy: 0.10, r: 0.56 }, { ox: 0.20, oy: 0.08, r: 0.56 },
+      { ox: 0.0, oy: -0.10, r: 0.56 }, { ox: -0.28, oy: -0.08, r: 0.44 },
     ] },
-    { sx: 0.96, sy: 1.02, seed: 4691, flatBot: 0.20, lobes: [
-      { ox: 0.0, oy: 0.02, r: 0.66 }, { ox: -0.24, oy: -0.08, r: 0.52 },
-      { ox: 0.24, oy: -0.06, r: 0.50 }, { ox: 0.10, oy: 0.16, r: 0.46 },
+    { sx: 0.92, sy: 1.08, seed: 4691, flatBot: 0.36, lobes: [
+      { ox: 0.0, oy: -0.02, r: 0.66 }, { ox: -0.26, oy: 0.08, r: 0.52 },
+      { ox: 0.26, oy: 0.06, r: 0.50 }, { ox: 0.10, oy: -0.12, r: 0.46 },
     ] },
   ];
 
@@ -426,6 +576,7 @@ export function buildCloudPuffAtlasTex(tileSize = 32): THREE.DataTexture {
             continue;
           }
 
+          // ny < 0 is BOTTOM (flat LCL base), ny > 0 is TOP (billowing dome)
           const nx = ((lx + 0.5 - half) / (half - margin)) * v.sx;
           const ny = ((ly + 0.5 - half) / (half - margin)) * v.sy;
 
@@ -438,8 +589,9 @@ export function buildCloudPuffAtlasTex(tileSize = 32): THREE.DataTexture {
             else field = Math.min(1, field + lobeVal * 0.28);
           }
 
-          if (ny > 0.24) {
-            field -= (ny - 0.24) * v.flatBot * 1.05;
+          // Flatten the BOTTOM edge (ny < -0.22) so puffs sit cleanly on condensation base
+          if (ny < -0.22) {
+            field -= (-0.22 - ny) * v.flatBot * 1.15;
           }
 
           const fx = (lx / tileSize) * 4;
@@ -451,7 +603,7 @@ export function buildCloudPuffAtlasTex(tileSize = 32): THREE.DataTexture {
           const borderDist = Math.min(lx - margin, tileSize - 1 - margin - lx, ly - margin, tileSize - 1 - margin - ly);
           const borderFade = Math.min(1, borderDist / 2.8);
 
-          const rawDensity = (field * 1.38 - (1 - edgeNoise) * 0.26) * borderFade;
+          const rawDensity = (field * 1.38 - (1 - edgeNoise) * 0.24) * borderFade;
           const density = Math.max(0, Math.min(1, rawDensity));
           const grit = 0.90 + n2 * 0.10;
 

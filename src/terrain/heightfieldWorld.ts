@@ -29,6 +29,9 @@ import {
   FOREST_TYPE_MIXED,
   FOREST_TYPE_MOUNTAIN_CONIFER,
   FOREST_TYPE_NONE,
+  FOREST_TYPE_OPEN_DECIDUOUS,
+  FOREST_TYPE_OPEN_PINE,
+  FOREST_TYPE_OPEN_SPRUCE,
   FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_PINE_HEATH,
   FOREST_TYPE_RAINFOREST,
@@ -373,17 +376,16 @@ export class HeightfieldWorld {
       const tileH = GROUND_TILE_SIZE;
       const atlasCanvas = document.createElement('canvas');
       atlasCanvas.width = tileW * 4;
-      atlasCanvas.height = tileH * 2;
+      atlasCanvas.height = tileH * 4;
       const ctx = atlasCanvas.getContext('2d')!;
       ctx.imageSmoothingEnabled = false;
-      // Left 2x2 (u in [0.0, 0.5]):
-      //   Top row (flipY=true => v in [0.5, 1.0]): sand=(0,0), gravel=(1,0)
-      //   Bottom row (flipY=true => v in [0.0, 0.5]): mud=(0,1), snow=(1,1)
+      // Row 0-1 (top half, flipY=true => v in [0.5, 1.0]):
+      //   Left 2x2 (u in [0.0, 0.5]): sand=(0,0), gravel=(1,0), mud=(0,1), snow=(1,1)
       ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, 0, 0, tileW, tileH);
       ctx.drawImage(this.groundTex.gravel.image as CanvasImageSource, tileW, 0, tileW, tileH);
       ctx.drawImage(this.groundTex.mud.image as CanvasImageSource, 0, tileH, tileW, tileH);
       ctx.drawImage(this.groundTex.snow.image as CanvasImageSource, tileW, tileH, tileW, tileH);
-      // Right 2x2 (u in [0.5, 1.0]): African Savanna ground variants packed into the same sampler2D unit
+      //   Right 2x2 (u in [0.5, 1.0]): African Savanna ground variants packed into the same sampler2D unit
       //   (2,0)=rust-red laterite, (3,0)=sandy tan soil, (2,1)=dark cracked mud, (3,1)=spare
       const savImg = this.foliageTex?.savannaGroundVariants?.image as CanvasImageSource | undefined;
       if (savImg) {
@@ -397,8 +399,20 @@ export class HeightfieldWorld {
         ctx.drawImage(this.groundTex.mud.image as CanvasImageSource, tileW * 2, tileH, tileW, tileH);
         ctx.drawImage(this.groundTex.sand.image as CanvasImageSource, tileW * 3, tileH, tileW, tileH);
       }
-      const atlasImg = ctx.getImageData(0, 0, tileW * 4, tileH * 2);
-      this.extraGroundAtlas = makeMipmappedTextureFromRgba(atlasImg.data, tileW * 4, tileH * 2, {
+      // Row 2 (y = tileH*2, flipY=true => v in [0.25, 0.50]): species-aware forest floor tiles
+      //   (0,2)=leafLitterFloor, (1,2)=spruceNeedleFloor, (2,2)=pineNeedleFloor, (3,2)=mossLichenFloor
+      ctx.drawImage(this.groundTex.leafLitterFloor.image as CanvasImageSource, 0, tileH * 2, tileW, tileH);
+      ctx.drawImage(this.groundTex.spruceNeedleFloor.image as CanvasImageSource, tileW, tileH * 2, tileW, tileH);
+      ctx.drawImage(this.groundTex.pineNeedleFloor.image as CanvasImageSource, tileW * 2, tileH * 2, tileW, tileH);
+      ctx.drawImage(this.groundTex.mossLichenFloor.image as CanvasImageSource, tileW * 3, tileH * 2, tileW, tileH);
+      // Row 3 (y = tileH*3, flipY=true => v in [0.00, 0.25]): birch litter & exposed forest roots
+      //   (0,3)=birchLitterFloor, (1,3)=forestRootFloor, (2,3)=leafLitterFloor, (3,3)=mossLichenFloor
+      ctx.drawImage(this.groundTex.birchLitterFloor.image as CanvasImageSource, 0, tileH * 3, tileW, tileH);
+      ctx.drawImage(this.groundTex.forestRootFloor.image as CanvasImageSource, tileW, tileH * 3, tileW, tileH);
+      ctx.drawImage(this.groundTex.leafLitterFloor.image as CanvasImageSource, tileW * 2, tileH * 3, tileW, tileH);
+      ctx.drawImage(this.groundTex.mossLichenFloor.image as CanvasImageSource, tileW * 3, tileH * 3, tileW, tileH);
+      const atlasImg = ctx.getImageData(0, 0, tileW * 4, tileH * 4);
+      this.extraGroundAtlas = makeMipmappedTextureFromRgba(atlasImg.data, tileW * 4, tileH * 4, {
         opaque: true,
         cellWidth: tileW,
         cellHeight: tileH,
@@ -2433,7 +2447,9 @@ export class HeightfieldWorld {
       }
       if (
         forestType === FOREST_TYPE_BOREAL ||
+        forestType === FOREST_TYPE_OPEN_SPRUCE ||
         forestType === FOREST_TYPE_PINE_HEATH ||
+        forestType === FOREST_TYPE_OPEN_PINE ||
         forestType === FOREST_TYPE_MOUNTAIN_CONIFER ||
         forestType === FOREST_TYPE_ALPINE
       ) {
@@ -2450,6 +2466,7 @@ export class HeightfieldWorld {
       }
       if (
         forestType === FOREST_TYPE_BROADLEAF ||
+        forestType === FOREST_TYPE_OPEN_DECIDUOUS ||
         forestType === FOREST_TYPE_MIXED ||
         forestType === FOREST_TYPE_RIPARIAN ||
         forestType === FOREST_TYPE_RAINFOREST ||

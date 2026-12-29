@@ -40,6 +40,9 @@ import {
   SPECIES_CONIFER,
   SPECIES_DEAD_TREE,
   SPECIES_DWARF_PINE,
+  SPECIES_LARCH,
+  SPECIES_MAPLE,
+  SPECIES_MTN_PINE,
   SPECIES_MTN_SAPLING,
   SPECIES_PINE,
   SPECIES_RED_ALDER,
@@ -258,6 +261,10 @@ interface CachedCell {
   grassCol: Float32Array;
   broadGrassCol: Float32Array;
   tallGrassCol: Float32Array;
+  barkDebrisCol: Float32Array;
+  woodlandMossesCol: Float32Array;
+  leafLittersCol: Float32Array;
+  coniferLittersCol: Float32Array;
   dryTuftsCol: Float32Array;
   wildflowersCol: Float32Array;
   wildflowersCoolCol: Float32Array;
@@ -1781,6 +1788,9 @@ export class VegetationSystem {
     });
     this.deadBranchMat = makeFoliageBandMaterial(foliage.deadBranch, this.uniforms, 0.0, 'micro');
     this.barkDebrisMat = makeFoliageBandMaterial(foliage.barkDebris, this.uniforms, 0.0, 'micro');
+    this.barkDebrisMat.polygonOffset = true;
+    this.barkDebrisMat.polygonOffsetFactor = -1;
+    this.barkDebrisMat.polygonOffsetUnits = -1;
     this.bushMat = makeFoliageBandMaterial(foliage.bush, this.uniforms, 0.055, 'shrub');
     this.fernMat = makeFoliageBandMaterial(foliage.fern, this.uniforms, 0.105, 'shrub');
     this.fernShadeMat = makeFoliageBandMaterial(foliage.fernShade, this.uniforms, 0.095, 'shrub');
@@ -1835,8 +1845,17 @@ export class VegetationSystem {
     this.blueberryMat = makeFoliageBandMaterial(foliage.blueberry, this.uniforms, 0.075, 'shrub');
     this.alpineMossMat = makeFoliageBandMaterial(foliage.alpineMoss, this.uniforms, 0.0, 'shrub');
     this.woodlandMossMat = makeFoliageBandMaterial(foliage.woodlandMoss, this.uniforms, 0.0, 'shrub');
+    this.woodlandMossMat.polygonOffset = true;
+    this.woodlandMossMat.polygonOffsetFactor = -1;
+    this.woodlandMossMat.polygonOffsetUnits = -1;
     this.leafLitterMat = makeFoliageBandMaterial(foliage.leafLitter, this.uniforms, 0.0, 'shrub');
+    this.leafLitterMat.polygonOffset = true;
+    this.leafLitterMat.polygonOffsetFactor = -1;
+    this.leafLitterMat.polygonOffsetUnits = -1;
     this.coniferLitterMat = makeFoliageBandMaterial(foliage.coniferLitter, this.uniforms, 0.0, 'shrub');
+    this.coniferLitterMat.polygonOffset = true;
+    this.coniferLitterMat.polygonOffsetFactor = -1;
+    this.coniferLitterMat.polygonOffsetUnits = -1;
     this.woodlandCloverMat = makeFoliageBandMaterial(foliage.woodlandClover, this.uniforms, 0.070, 'micro');
     this.lichenBoulderMat = makeFoliageBandMaterial(foliage.lichenBoulder, this.uniforms, 0.0, 'shrub');
     this.snowBushMat = makeFoliageBandMaterial(foliage.snowBush, this.uniforms, 0.045, 'shrub', 0.0, false, { alreadySnowy: true });
@@ -2023,7 +2042,7 @@ export class VegetationSystem {
     this.nearStumps = this.makeBucket(this.cardGeo, this.stumpMat, Math.ceil(nearCap * 0.12), false, true, true, this.stumpDepthMat);
     this.nearStumpsSnag = this.makeBucket(this.cardGeo, this.stumpSnagMat, Math.ceil(nearCap * 0.10), false, true, true, this.stumpSnagDepthMat);
     this.nearDeadBranches = this.makeBucket(this.cardGeo, this.deadBranchMat, Math.ceil(nearCap * 0.34));
-    this.nearBarkDebris = this.makeBucket(this.matGeo, this.barkDebrisMat, Math.ceil(nearCap * 0.45), false, false, true);
+    this.nearBarkDebris = this.makeBucket(this.matGeo, this.barkDebrisMat, Math.ceil(nearCap * 0.45), true, false, true);
     this.nearBushes = this.makeBucket(this.cardGeo, this.bushMat, Math.ceil(nearCap * 0.55), true, true, true, this.bushDepthMat);
     this.nearFerns = this.makeBucket(this.cardGeo, this.fernMat, Math.ceil(nearCap * 0.72), true);
     this.nearFernsShade = this.makeBucket(this.cardGeo, this.fernShadeMat, Math.ceil(nearCap * 0.65), true);
@@ -2073,9 +2092,9 @@ export class VegetationSystem {
     this.nearHeathers = this.makeBucket(this.cardGeo, this.heatherMat, Math.ceil(nearCap * 0.45));
     this.nearBlueberries = this.makeBucket(this.cardGeo, this.blueberryMat, Math.ceil(nearCap * 0.45));
     this.nearAlpineMosses = this.makeBucket(this.cardGeo, this.alpineMossMat, Math.ceil(nearCap * 0.45));
-    this.nearWoodlandMosses = this.makeBucket(this.mossGeo, this.woodlandMossMat, Math.ceil(nearCap * 0.72), false, false, true);
-    this.nearLeafLitters = this.makeBucket(this.matGeo, this.leafLitterMat, Math.ceil(nearCap * 0.78), false, false, true);
-    this.nearConiferLitters = this.makeBucket(this.matGeo, this.coniferLitterMat, Math.ceil(nearCap * 0.78), false, false, true);
+    this.nearWoodlandMosses = this.makeBucket(this.mossGeo, this.woodlandMossMat, Math.ceil(nearCap * 0.72), true, false, true);
+    this.nearLeafLitters = this.makeBucket(this.matGeo, this.leafLitterMat, Math.ceil(nearCap * 0.78), true, false, true);
+    this.nearConiferLitters = this.makeBucket(this.matGeo, this.coniferLitterMat, Math.ceil(nearCap * 0.78), true, false, true);
     this.nearWoodlandClovers = this.makeBucket(this.cardGeo, this.woodlandCloverMat, Math.ceil(nearCap * 0.50), false, false, true);
     this.nearLichenBoulders = this.makeBucket(this.cardGeo, this.lichenBoulderMat, Math.ceil(nearCap * 0.35), false, true, true);
     this.nearSnowBushes = this.makeBucket(this.cardGeo, this.snowBushMat, Math.ceil(nearCap * 0.45), false, true, true, this.snowBushDepthMat);
@@ -2451,6 +2470,10 @@ export class VegetationSystem {
         dryTuftsCol: empty,
         wildflowersCol: empty,
         wildflowersCoolCol: empty,
+        barkDebrisCol: empty,
+        woodlandMossesCol: empty,
+        leafLittersCol: empty,
+        coniferLittersCol: empty,
         trunksColl: [],
         logsColl: [],
         casters: [],
@@ -2608,6 +2631,10 @@ export class VegetationSystem {
     const dryTuftsCol: number[] = [];
     const wildflowersCol: number[] = [];
     const wildflowersCoolCol: number[] = [];
+    const barkDebrisCol: number[] = [];
+    const woodlandMossesCol: number[] = [];
+    const leafLittersCol: number[] = [];
+    const coniferLittersCol: number[] = [];
     const trunksColl: TrunkCollider[] = [];
     const logsColl: LogCollider[] = [];
     const casters: BlobCaster[] = [];
@@ -2702,6 +2729,72 @@ export class VegetationSystem {
         bl = lerp(bl, 1.08, f);
       }
       arr.push(clamp(r, 0.36, 1.14), clamp(g, 0.36, 1.12), clamp(bl, 0.34, 1.12));
+    };
+    const pushGroundMatTint = (arr: number[], inst: ForestInstance, kind: string): void => {
+      const n = hash2D(Math.round(inst.wx * 1.4), Math.round(inst.wz * 1.4), 9419);
+      const shade = inst.shade ?? 0.5;
+      const moist = inst.moisture ?? 0.55;
+      const dark = lerp(1.04, 0.78, shade * 0.65) * lerp(1.04, 0.86, clamp((moist - 0.35) / 0.55, 0, 1));
+      let r = 1.0;
+      let g = 1.0;
+      let b = 1.0;
+      if (kind === 'leafLitter') {
+        const sp = inst.species;
+        if (sp === SPECIES_BIRCH || sp === SPECIES_ASPEN) {
+          // Paler faded ochre-grey birch/aspen leaf litter
+          r = lerp(0.96, 1.08, n);
+          g = lerp(0.94, 1.06, n);
+          b = lerp(0.86, 0.98, n);
+        } else if (sp === SPECIES_AUTUMN_BROADLEAF || sp === SPECIES_MAPLE) {
+          // Muted warm copper-russet autumn litter
+          r = lerp(0.94, 1.08, n);
+          g = lerp(0.82, 0.94, n);
+          b = lerp(0.66, 0.78, n);
+        } else {
+          // Oak / beech rich earthy chestnut-umber litter
+          r = lerp(0.82, 0.98, n);
+          g = lerp(0.76, 0.90, n);
+          b = lerp(0.68, 0.80, n);
+        }
+      } else if (kind === 'coniferLitter') {
+        const sp = inst.species;
+        const isPine = sp === SPECIES_PINE || sp === SPECIES_MTN_PINE || inst.biomeZone === 'pineHeath';
+        if (isPine) {
+          // Dry warm copper-straw pine needle litter
+          r = lerp(0.96, 1.10, n);
+          g = lerp(0.88, 1.02, n);
+          b = lerp(0.74, 0.88, n);
+        } else if (sp === SPECIES_LARCH) {
+          // Soft faded golden-brown larch needle litter
+          r = lerp(0.98, 1.08, n);
+          g = lerp(0.90, 1.00, n);
+          b = lerp(0.68, 0.78, n);
+        } else {
+          // Darker damp spruce/fir needle duff
+          r = lerp(0.72, 0.86, n);
+          g = lerp(0.70, 0.84, n);
+          b = lerp(0.62, 0.74, n);
+        }
+      } else if (kind === 'woodlandMoss') {
+        const isDryPine = inst.biomeZone === 'pineHeath' || moist < 0.45;
+        if (isDryPine) {
+          // Restrained drier sage-olive moss
+          r = lerp(0.84, 0.96, n);
+          g = lerp(0.86, 0.98, n);
+          b = lerp(0.76, 0.88, n);
+        } else {
+          // Muted rich woodland olive moss
+          r = lerp(0.76, 0.90, n);
+          g = lerp(0.86, 1.02, n);
+          b = lerp(0.68, 0.82, n);
+        }
+      } else {
+        // Subtle earthy bark debris variation
+        r = lerp(0.78, 0.96, n);
+        g = lerp(0.76, 0.92, n);
+        b = lerp(0.72, 0.86, n);
+      }
+      arr.push(clamp(r * dark, 0.42, 1.12), clamp(g * dark, 0.40, 1.10), clamp(b * dark, 0.36, 1.05));
     };
 
     for (let i = 0; i < instances.length; i++) {
@@ -2936,7 +3029,7 @@ export class VegetationSystem {
           gk === 'barkDebris'
         ) {
           isGroundMat = true;
-          const lift = gk === 'leafLitter' || gk === 'coniferLitter' ? 0.032 : gk === 'barkDebris' ? 0.038 : 0.025;
+          const lift = gk === 'leafLitter' || gk === 'coniferLitter' ? 0.018 : gk === 'barkDebris' ? 0.022 : 0.016;
           placeY = h + lift;
           if (this.sampler.normalAt(placeX, placeZ, _matNormScratch)) {
             _surfNorm.set(_matNormScratch.x, _matNormScratch.y, _matNormScratch.z).normalize();
@@ -3028,7 +3121,10 @@ export class VegetationSystem {
           warmShift = -0.25;
         } else if (gk === 'stone') target = stones;
         else if (gk === 'deadBranch') target = deadBranches;
-        else if (gk === 'barkDebris') target = barkDebris;
+        else if (gk === 'barkDebris') {
+          target = barkDebris;
+          colTarget = barkDebrisCol;
+        }
         else if (gk === 'reed') target = reeds;
         else if (gk === 'sedge') target = sedges;
         else if (gk === 'mushroom') target = mushrooms;
@@ -3064,9 +3160,16 @@ export class VegetationSystem {
         else if (gk === 'heather') target = heathers;
         else if (gk === 'blueberry') target = blueberries;
         else if (gk === 'alpineMoss') target = alpineMosses;
-        else if (gk === 'woodlandMoss') target = woodlandMosses;
-        else if (gk === 'leafLitter') target = leafLitters;
-        else if (gk === 'coniferLitter') target = coniferLitters;
+        else if (gk === 'woodlandMoss') {
+          target = woodlandMosses;
+          colTarget = woodlandMossesCol;
+        } else if (gk === 'leafLitter') {
+          target = leafLitters;
+          colTarget = leafLittersCol;
+        } else if (gk === 'coniferLitter') {
+          target = coniferLitters;
+          colTarget = coniferLittersCol;
+        }
         else if (gk === 'woodlandClover') target = woodlandClovers;
         else if (gk === 'lichenBoulder') target = lichenBoulders;
         else if (gk === 'snowBush') target = snowBushes;
@@ -3126,7 +3229,10 @@ export class VegetationSystem {
           colTarget = bushesCol;
         }
         for (let k = 0; k < 16; k++) target.push(_m4.elements[k]);
-        if (colTarget) pushTint(colTarget, inst, warmShift);
+        if (colTarget) {
+          if (isGroundMat) pushGroundMatTint(colTarget, inst, gk);
+          else pushTint(colTarget, inst, warmShift);
+        }
         if (
           gk === 'stone' ||
           gk === 'lichenBoulder' ||
@@ -3304,6 +3410,10 @@ export class VegetationSystem {
       dryTuftsCol: new Float32Array(dryTuftsCol),
       wildflowersCol: new Float32Array(wildflowersCol),
       wildflowersCoolCol: new Float32Array(wildflowersCoolCol),
+      barkDebrisCol: new Float32Array(barkDebrisCol),
+      woodlandMossesCol: new Float32Array(woodlandMossesCol),
+      leafLittersCol: new Float32Array(leafLittersCol),
+      coniferLittersCol: new Float32Array(coniferLittersCol),
       trunksColl,
       logsColl,
       casters,
@@ -3829,7 +3939,7 @@ export class VegetationSystem {
       undergrowthUsed += this.appendBucket(this.nearStumps, c.stumps);
       undergrowthUsed += this.appendBucket(this.nearStumpsSnag, c.stumpsSnag);
       undergrowthUsed += this.appendBucket(this.nearDeadBranches, c.deadBranches);
-      undergrowthUsed += this.appendBucket(this.nearBarkDebris, c.barkDebris);
+      undergrowthUsed += this.appendBucket(this.nearBarkDebris, c.barkDebris, undefined, c.barkDebrisCol);
       undergrowthUsed += this.appendBucket(this.nearBushes, c.bushes, undefined, c.bushesCol);
       undergrowthUsed += this.appendBucket(this.nearFerns, c.ferns, undefined, c.fernsCol);
       undergrowthUsed += this.appendBucket(this.nearFernsShade, c.fernsShade, undefined, c.fernsShadeCol);
@@ -3878,9 +3988,9 @@ export class VegetationSystem {
       undergrowthUsed += this.appendBucket(this.nearHeathers, c.heathers);
       undergrowthUsed += this.appendBucket(this.nearBlueberries, c.blueberries);
       undergrowthUsed += this.appendBucket(this.nearAlpineMosses, c.alpineMosses);
-      undergrowthUsed += this.appendBucket(this.nearWoodlandMosses, c.woodlandMosses);
-      undergrowthUsed += this.appendBucket(this.nearLeafLitters, c.leafLitters);
-      undergrowthUsed += this.appendBucket(this.nearConiferLitters, c.coniferLitters);
+      undergrowthUsed += this.appendBucket(this.nearWoodlandMosses, c.woodlandMosses, undefined, c.woodlandMossesCol);
+      undergrowthUsed += this.appendBucket(this.nearLeafLitters, c.leafLitters, undefined, c.leafLittersCol);
+      undergrowthUsed += this.appendBucket(this.nearConiferLitters, c.coniferLitters, undefined, c.coniferLittersCol);
       undergrowthUsed += this.appendBucket(this.nearWoodlandClovers, c.woodlandClovers);
       undergrowthUsed += this.appendBucket(this.nearLichenBoulders, c.lichenBoulders);
       undergrowthUsed += this.appendBucket(this.nearSnowBushes, c.snowBushes);

@@ -27,6 +27,9 @@ import {
   FOREST_TYPE_MEDITERRANEAN,
   FOREST_TYPE_NONE,
   FOREST_TYPE_OLIVE_GROVE,
+  FOREST_TYPE_OPEN_DECIDUOUS,
+  FOREST_TYPE_OPEN_PINE,
+  FOREST_TYPE_OPEN_SPRUCE,
   FOREST_TYPE_ORANGE_GROVE,
   FOREST_TYPE_PALM_COAST,
   FOREST_TYPE_RAINFOREST,
@@ -34,6 +37,7 @@ import {
   FOREST_TYPE_SUNNY_GLADE,
   FOREST_WEIGHT_COUNT,
   isFloraAllowedInZone,
+  isOpenWoodlandForestType,
   resolveGroundBiomeZone,
   WARM_BELT_ZONES,
   type ForestTypeCode,
@@ -1389,12 +1393,16 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
           const isSand = biome === 5;
           const isSoil = biome === 4;
           const hasTreeHere = !hasNearbyTree || hasNearbyTree(wx, wz);
+          const isOpenWoodland = isOpenWoodlandForestType(sample.forestType);
           const isForestCore =
-            sample.density > 0.45 &&
+            (sample.density > 0.45 || (isOpenWoodland && sample.density > 0.24)) &&
             altRatio < 0.96 &&
             sample.species !== SPECIES_DWARF_PINE &&
             hasTreeHere;
-          const isForestEdge = sample.density > 0.08 && sample.density <= 0.45 && hasTreeHere;
+          const isForestEdge =
+            sample.density > 0.08 &&
+            (isOpenWoodland ? sample.density <= 0.24 : sample.density <= 0.45) &&
+            hasTreeHere;
 
           const snowSwitch =
             snowCov > 0.08 &&
@@ -2058,35 +2066,60 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             const slopeDry = slopeDeg > 14 ? smoothstep(14, 34, slopeDeg) * 0.24 : 0;
             const moistMod = lerp(0.68, 1.16, effMoist) * (1 - slopeDry);
 
-            // Deep closed conifer stands leave occasional quiet bare needle/humus clearings
+            // Deep closed conifer stands leave occasional quiet bare needle/humus clearings;
+            // Open Woodland keeps a brighter, more walkable understory with gentle campsite-friendly gaps.
             const isConiferHeavy = zone === 'boreal' || zone === 'pineHeath';
-            const heavyShadeGap = isConiferHeavy && shade01 > 0.60 && clumpN < 0.34 ? 0.32 : 1.0;
+            const heavyShadeGap = !isOpenWoodland && isConiferHeavy && shade01 > 0.60 && clumpN < 0.34 ? 0.32 : 1.0;
+            const owUnderstoryMod = isOpenWoodland
+              ? sample.forestType === FOREST_TYPE_OPEN_PINE
+                ? 0.72
+                : sample.forestType === FOREST_TYPE_OPEN_SPRUCE
+                  ? 0.80
+                  : 0.78
+              : 1.0;
             const clearingMod = clumpN < 0.28 ? 0.32 : clumpN > 0.64 ? 1.16 : 0.88;
             const forestProb = clamp(
               (sample.shrubDensity * 0.52 + sample.density * 0.28) *
                 clearingMod *
                 heavyShadeGap *
+                owUnderstoryMod *
                 moistMod *
                 dScaleClamped,
               0.0,
-              0.86,
+              isOpenWoodland ? 0.68 : 0.86,
             );
 
+            const isLocalConifer =
+              sample.species === SPECIES_CONIFER ||
+              sample.species === SPECIES_PINE ||
+              sample.species === SPECIES_LARCH ||
+              sample.species === SPECIES_DWARF_PINE ||
+              sample.species === SPECIES_MTN_SPRUCE_NARROW ||
+              sample.species === SPECIES_MTN_SPRUCE_FULL ||
+              sample.species === SPECIES_MTN_FIR ||
+              sample.species === SPECIES_MTN_PINE ||
+              sample.species === SPECIES_MTN_SAPLING;
+            const pickLitterKind = (mixRoll: number): GroundFloraKind =>
+              sample.forestType === FOREST_TYPE_OPEN_DECIDUOUS || zone === 'broadleaf'
+                ? 'leafLitter'
+                : sample.forestType === FOREST_TYPE_OPEN_SPRUCE || sample.forestType === FOREST_TYPE_OPEN_PINE
+                  ? 'coniferLitter'
+                  : zone === 'mixed'
+                    ? (isLocalConifer
+                        ? (mixRoll > 0.25 ? 'coniferLitter' : 'leafLitter')
+                        : (mixRoll > 0.25 ? 'leafLitter' : 'coniferLitter'))
+                    : 'coniferLitter';
+            const litterDrift = fbm2D(wx * 0.048, wz * 0.048, 2, patchSeed + 1637);
+
             // Quiet bare humus/litter spots hold natural fallen litter, bark chips, twigs, or mossy stone
-            if (clumpN < 0.28 && groundRoll >= forestProb && groundRoll < forestProb + 0.20) {
-              if (varT > 0.72) {
+            if (clumpN < 0.28 && groundRoll >= forestProb && groundRoll < forestProb + 0.24) {
+              if (varT > 0.74) {
                 pushGround('deadBranch', 0.24 + varS * 0.18, 0.90 + varS * 0.70);
-              } else if (varT > 0.48) {
+              } else if (varT > 0.56) {
                 pushGround('barkDebris', 0.18 + varS * 0.10, 0.92 + varS * 0.62);
-              } else if (varT > 0.22) {
-                const litterKind: GroundFloraKind =
-                  zone === 'broadleaf'
-                    ? 'leafLitter'
-                    : zone === 'mixed'
-                      ? (varU > 0.48 ? 'leafLitter' : 'coniferLitter')
-                      : 'coniferLitter';
-                pushGround(litterKind, 0.14 + varS * 0.08, 1.35 + varS * 0.95);
-              } else if (varT > 0.08) {
+              } else if (varT > 0.16) {
+                pushGround(pickLitterKind(varU), 0.14 + varS * 0.08, 1.55 + varS * 1.10);
+              } else if (varT > 0.06 && zone !== 'pineHeath') {
                 pushGround('woodlandMoss', 0.16 + varS * 0.10, 1.05 + varS * 0.78);
               } else if (zone !== 'pineHeath') {
                 pushGround('stone', 0.28 + varS * 0.26, 0.56 + varS * 0.50);
@@ -2178,22 +2211,16 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
                   const ch = mh * (0.76 + varU * 0.30);
                   pushGround(compKind, ch, mushroomWidthFor(compKind, ch), undefined, 0, wx + Math.cos(ang) * dist, wz + Math.sin(ang) * dist);
                 }
-              } else if (mossWoodPatch > 0.56 && effMoist >= 0.42 && varU > 0.34) {
-                // Distinct visible moss cushions on damp forest floor across ALL forest biomes
+              } else if (mossWoodPatch > 0.56 && effMoist >= (zone === 'pineHeath' ? 0.48 : 0.42) && varU > (zone === 'pineHeath' ? 0.46 : 0.34)) {
+                // Distinct visible moss cushions on damp forest floor (more restrained in dry pine stands)
                 pushGround('woodlandMoss', 0.16 + varS * 0.12, 1.05 + varS * 0.88);
               } else if (
-                (zone === 'broadleaf' && varV > 0.68) ||
-                (zone === 'mixed' && varV > 0.72) ||
-                ((zone === 'boreal' || zone === 'pineHeath') && varV > 0.66)
+                (zone === 'broadleaf' && (varV > 0.56 || (litterDrift > 0.58 && varV > 0.36))) ||
+                (zone === 'mixed' && (varV > 0.58 || (litterDrift > 0.60 && varV > 0.40))) ||
+                ((zone === 'boreal' || zone === 'pineHeath') && (varV > 0.54 || (litterDrift > 0.56 && varV > 0.36)))
               ) {
-                // Visible biome-authentic ground litter patches (leaves vs. needles/cones)
-                const litterKind: GroundFloraKind =
-                  zone === 'broadleaf'
-                    ? 'leafLitter'
-                    : zone === 'mixed'
-                      ? (varU > 0.48 ? 'leafLitter' : 'coniferLitter')
-                      : 'coniferLitter';
-                pushGround(litterKind, 0.14 + varS * 0.08, 1.25 + varS * 0.95);
+                // Irregular species-weighted litter drifts (broadleaf vs spruce/pine needles)
+                pushGround(pickLitterKind(varU), 0.14 + varS * 0.08, 1.48 + varS * 1.12);
               } else if (zone === 'pineHeath' && (mossWoodPatch > 0.42 || varT > 0.54)) {
                 pushGround(varU > 0.44 ? 'heather' : 'blueberry', 0.34 + varS * 0.26, 0.78 + varS * 0.54);
               } else if (zone === 'boreal' && (mossWoodPatch > 0.50 || (tempVal < 0.36 && varT > 0.56)) && varU > 0.40) {
@@ -2214,17 +2241,40 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
                 const fKind: GroundFloraKind = useShadeFern ? 'fernShade' : 'fern';
                 pushGround(fKind, 0.68 + varS * 0.76, 1.08 + varS * 0.98);
               } else if (shrubPatch > 0.60 && varT > 0.08 && varT < 0.30 && slopeDeg < 28) {
-                pushGround('bush', 0.92 + varS * 1.15, 1.40 + varS * 1.22);
+                if (isOpenWoodland && varU < 0.62) {
+                  // Calmer walkable understory in Open Woodland: favor low grass over dense blocking bushes
+                  pushGround(
+                    sample.forestType === FOREST_TYPE_OPEN_PINE ? 'dryTuft' : 'grass',
+                    0.34 + varS * 0.24,
+                    0.78 + varS * 0.50,
+                  );
+                } else {
+                  pushGround('bush', 0.92 + varS * 1.15, 1.40 + varS * 1.22);
+                }
               } else if (varT > 0.18) {
                 const gKind: GroundFloraKind =
                   zone === 'pineHeath' || (effMoist < 0.40 && slopeDeg > 12)
                     ? 'dryTuft'
-                    : varU > 0.46
-                      ? 'broadGrass'
-                      : 'tallGrass';
-                pushGround(gKind, 0.52 + varS * 0.48, 0.88 + varS * 0.66);
+                    : isOpenWoodland
+                      ? (varU > 0.45 ? 'grass' : 'broadGrass')
+                      : varU > 0.46
+                        ? 'broadGrass'
+                        : 'tallGrass';
+                pushGround(
+                  gKind,
+                  isOpenWoodland ? 0.36 + varS * 0.30 : 0.52 + varS * 0.48,
+                  isOpenWoodland ? 0.78 + varS * 0.50 : 0.88 + varS * 0.66,
+                );
               } else if (varT > 0.08) {
-                pushGround('bush', 0.92 + varS * 1.12, 1.40 + varS * 1.20);
+                if (isOpenWoodland && varU < 0.68) {
+                  pushGround(
+                    sample.forestType === FOREST_TYPE_OPEN_PINE ? 'dryTuft' : 'grass',
+                    0.32 + varS * 0.22,
+                    0.76 + varS * 0.48,
+                  );
+                } else {
+                  pushGround('bush', 0.92 + varS * 1.12, 1.40 + varS * 1.20);
+                }
               } else if (varT > 0.03) {
                 pushGround('grass', 0.36 + varS * 0.26, 0.76 + varS * 0.52);
               } else {
@@ -2239,14 +2289,14 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
                 const cz = wz + Math.sin(ang) * rad;
                 const compKind: GroundFloraKind =
                   zone === 'pineHeath'
-                    ? (varS > 0.68 ? 'coniferLitter' : varS > 0.38 ? 'dryTuft' : 'grass')
+                    ? (varS > 0.58 ? 'coniferLitter' : varS > 0.34 ? 'dryTuft' : 'grass')
                     : varS > 0.76
                       ? 'woodlandMoss'
-                      : varS > 0.58
-                        ? (zone === 'broadleaf' ? 'leafLitter' : zone === 'mixed' ? (varU > 0.5 ? 'leafLitter' : 'coniferLitter') : 'coniferLitter')
+                      : varS > 0.50
+                        ? pickLitterKind(varU)
                         : fernPatch > 0.56 && varS > 0.42
                           ? 'fernShade'
-                          : varS > 0.34
+                          : varS > 0.32
                             ? 'broadGrass'
                             : 'woodlandClover';
                 const compH =
@@ -2259,7 +2309,7 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
                         : 0.34 + varU * 0.36;
                 const compW =
                   compKind === 'leafLitter' || compKind === 'coniferLitter'
-                    ? 1.25 + varU * 0.85
+                    ? 1.48 + varU * 1.05
                     : compKind === 'woodlandMoss'
                       ? 0.98 + varU * 0.72
                       : 0.68 + varU * 0.50;
@@ -2297,6 +2347,35 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
               } else {
                 pushGround('stone', 0.30 + varS * 0.28, 0.60 + varS * 0.52);
               }
+            }
+            // Gently feather species-appropriate fallen litter into woodland edges for seamless transitions
+            if (
+              sample.density > 0.24 &&
+              (zone === 'broadleaf' || zone === 'mixed' || zone === 'boreal' || zone === 'pineHeath') &&
+              snowCov <= 0.08 &&
+              slopeDeg < 26 &&
+              varV > 0.68 &&
+              out.length < maxInstances
+            ) {
+              const isEdgeConifer =
+                sample.species === SPECIES_CONIFER ||
+                sample.species === SPECIES_PINE ||
+                sample.species === SPECIES_LARCH ||
+                sample.species === SPECIES_DWARF_PINE ||
+                sample.species === SPECIES_MTN_SPRUCE_NARROW ||
+                sample.species === SPECIES_MTN_SPRUCE_FULL ||
+                sample.species === SPECIES_MTN_FIR ||
+                sample.species === SPECIES_MTN_PINE ||
+                sample.species === SPECIES_MTN_SAPLING;
+              const edgeLitter: GroundFloraKind =
+                zone === 'broadleaf'
+                  ? 'leafLitter'
+                  : zone === 'mixed'
+                    ? (isEdgeConifer
+                        ? (varU > 0.25 ? 'coniferLitter' : 'leafLitter')
+                        : (varU > 0.25 ? 'leafLitter' : 'coniferLitter'))
+                    : 'coniferLitter';
+              pushGround(edgeLitter, 0.14 + varS * 0.08, 1.32 + varS * 0.90);
             }
             // Feather meadow grass smoothly into forest edge so no bald corridor appears beside trees
             if (snowCov <= 0.08 && slopeDeg < 30 && (wDist === undefined || wDist >= 2.2) && out.length < maxInstances - 2) {

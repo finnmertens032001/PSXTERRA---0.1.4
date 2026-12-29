@@ -99,64 +99,81 @@ export function buildTreeLitterMap(
         isMediterraneanConifer(sp) ||
         isRegionalConifer(sp);
       const isBroad =
-        sp === SPECIES_BROADLEAF ||
-        sp === SPECIES_BEECH ||
-        sp === SPECIES_MAPLE ||
-        sp === SPECIES_OLD_OAK ||
-        sp === SPECIES_BIRCH ||
-        sp === SPECIES_ASPEN ||
-        sp === SPECIES_ALDER ||
-        sp === SPECIES_AUTUMN_BROADLEAF ||
-        sp === SPECIES_WILLOW ||
-        isMediterraneanBroadleaf(sp) ||
-        isWarmBroadleafSpecies(sp) ||
-        isWarmPalmSpecies(sp) ||
-        isRegionalBroadleaf(sp);
+        !isWarmPalmSpecies(sp) &&
+        (sp === SPECIES_BROADLEAF ||
+          sp === SPECIES_BEECH ||
+          sp === SPECIES_MAPLE ||
+          sp === SPECIES_OLD_OAK ||
+          sp === SPECIES_BIRCH ||
+          sp === SPECIES_ASPEN ||
+          sp === SPECIES_ALDER ||
+          sp === SPECIES_AUTUMN_BROADLEAF ||
+          sp === SPECIES_WILLOW ||
+          isMediterraneanBroadleaf(sp) ||
+          isWarmBroadleafSpecies(sp) ||
+          isRegionalBroadleaf(sp));
       if (!isConifer && !isBroad) continue;
 
-      const crownRadiusM = clamp(heightM * (isConifer ? 0.30 : sp === SPECIES_OLD_OAK ? 0.50 : 0.42), 2.5, 18.0);
-      // Convert crown footprint radius into texels (clamped so stamp loop stays blazing fast)
-      const radTex = clamp(crownRadiusM / Math.max(1, metersPerTexel), 0.75, 2.2);
+      const crownRadiusM = clamp(heightM * (isConifer ? 0.34 : sp === SPECIES_OLD_OAK ? 0.54 : 0.46), 2.8, 20.0);
+      // Keep footprint tight in texels so litter stays inside actual forest stands and never smears into clearings
+      const radMax = 2.2;
+      const radTex = clamp(crownRadiusM / Math.max(1, metersPerTexel), 0.75, radMax);
       const rCeil = Math.ceil(radTex);
       const ix0 = Math.max(0, Math.floor(tx) - rCeil);
       const ix1 = Math.min(texSize - 1, Math.floor(tx) + rCeil);
       const iz0 = Math.max(0, Math.floor(tz) - rCeil);
       const iz1 = Math.min(texSize - 1, Math.floor(tz) + rCeil);
 
+      // Tuned per-species boosts encode floor type inside existing RGB channels (zero extra GPU samplers!):
+      //   Birch/Aspen: low B/R (~0.31) -> warm tan-ochre birch leaf litter
+      //   Oak/Beech/Maple: mid B/R (~0.56-0.60) -> rich chestnut-brown leaf litter
+      //   Alder/Willow: high B/R (~1.16) -> damp mossy riparian litter
+      //   Pine: low B/G (~0.26) -> dry copper-straw pine needles & sandy soil
+      //   Spruce/Fir/PNW conifers: high B/G (~0.92-1.22) -> dark mossy spruce duff & roots
       const leafBoost = isBroad
         ? sp === SPECIES_AUTUMN_BROADLEAF || sp === SPECIES_MAPLE
-          ? 0.62
-          : sp === SPECIES_BEECH || sp === SPECIES_OLD_OAK
-            ? 0.56
-            : sp === SPECIES_ALDER || sp === SPECIES_WILLOW || isRegionalBroadleaf(sp)
-              ? 0.40
-              : 0.46
+          ? 0.84
+          : sp === SPECIES_BEECH || sp === SPECIES_OLD_OAK || sp === SPECIES_BROADLEAF
+            ? 0.80
+            : sp === SPECIES_BIRCH || sp === SPECIES_ASPEN
+              ? 0.64
+              : sp === SPECIES_ALDER || sp === SPECIES_WILLOW || isRegionalBroadleaf(sp)
+                ? 0.48
+                : 0.66
         : 0;
       const needleBoost = isConifer
         ? sp === SPECIES_PINE || sp === SPECIES_MTN_PINE
-          ? 0.56
+          ? 0.62
           : sp === SPECIES_LARCH
-            ? 0.42
+            ? 0.46
             : sp === SPECIES_MTN_SAPLING
-              ? 0.24
+              ? 0.26
               : isPnwSpecies(sp)
-                ? 0.54
-                : 0.48
+                ? 0.56
+                : 0.50
         : 0;
       const mossBoost =
         isPnwSpecies(sp) && isConifer
-          ? 0.64
-          : sp === SPECIES_CONIFER ||
-              sp === SPECIES_WILLOW ||
-              sp === SPECIES_ALDER ||
-              sp === SPECIES_MTN_SPRUCE_FULL ||
-              sp === SPECIES_MTN_FIR
-            ? 0.42
-            : sp === SPECIES_OLD_OAK || sp === SPECIES_MTN_SPRUCE_NARROW || sp === SPECIES_CANOPY_TREE
-              ? 0.38
-              : sp === SPECIES_MTN_SAPLING
-                ? 0.14
-                : 0.24;
+          ? 0.68
+          : sp === SPECIES_PINE || sp === SPECIES_MTN_PINE
+            ? 0.16
+            : sp === SPECIES_BIRCH || sp === SPECIES_ASPEN
+              ? 0.20
+              : sp === SPECIES_LARCH
+                ? 0.22
+                : sp === SPECIES_WILLOW || sp === SPECIES_ALDER
+                  ? 0.56
+                  : sp === SPECIES_CONIFER || sp === SPECIES_MTN_SPRUCE_FULL || sp === SPECIES_MTN_FIR
+                    ? 0.48
+                    : sp === SPECIES_MTN_SPRUCE_NARROW
+                      ? 0.44
+                      : sp === SPECIES_OLD_OAK || sp === SPECIES_BEECH || sp === SPECIES_CANOPY_TREE
+                        ? 0.48
+                        : sp === SPECIES_BROADLEAF || sp === SPECIES_MAPLE || sp === SPECIES_AUTUMN_BROADLEAF
+                          ? 0.44
+                          : sp === SPECIES_MTN_SAPLING
+                            ? 0.14
+                            : 0.30;
 
       const invR2 = 1 / Math.max(0.25, radTex * radTex);
       for (let pz = iz0; pz <= iz1; pz++) {
@@ -181,7 +198,7 @@ export function buildTreeLitterMap(
     return { size: texSize, rgba, hasAny: false };
   }
 
-  // Soft 1-pass isotropic [1,2,1]/4 blur prevents boxy stamps under sparse lone trees
+  // Single soft isotropic [1,2,1]/4 blur fuses adjacent trees inside stands without bleeding across clearings
   const blurChannel = (arr: Float32Array): void => {
     const tmp = new Float32Array(total);
     for (let z = 0; z < texSize; z++) {

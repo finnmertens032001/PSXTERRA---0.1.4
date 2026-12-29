@@ -11,8 +11,11 @@ import {
   MUSHROOM_FLORA,
   type GroundFloraKey,
 } from '../world/biomeEcology';
+import { buildTreeLitterMap } from '../terrain/litterMap';
 import {
   generateCellInstances,
+  SPECIES_BEECH,
+  SPECIES_BIRCH,
   SPECIES_BROADLEAF,
   SPECIES_CONIFER,
   SPECIES_PINE,
@@ -201,6 +204,19 @@ describe('Forest floor visual restoration & visibility', () => {
     // Mixed forest blends BOTH deciduous leaf litter and conifer needle litter
     expect(counts.mixed.get('leafLitter') ?? 0).toBeGreaterThan(15);
     expect(counts.mixed.get('coniferLitter') ?? 0).toBeGreaterThan(15);
+
+    // Mixed forest litter follows local species composition deterministically
+    const mixedConifer = generateGrid(4, 1337, { ...samples.mixed, species: SPECIES_CONIFER });
+    const mixedConiferCounts = countByKind(mixedConifer);
+    expect(mixedConiferCounts.get('coniferLitter') ?? 0).toBeGreaterThan(
+      mixedConiferCounts.get('leafLitter') ?? 0,
+    );
+    expect(counts.mixed.get('leafLitter') ?? 0).toBeGreaterThan(
+      counts.mixed.get('coniferLitter') ?? 0,
+    );
+    const mixedConiferRepeat = generateGrid(4, 1337, { ...samples.mixed, species: SPECIES_CONIFER });
+    expect(countByKind(mixedConiferRepeat).get('coniferLitter')).toBe(mixedConiferCounts.get('coniferLitter'));
+    expect(countByKind(mixedConiferRepeat).get('leafLitter')).toBe(mixedConiferCounts.get('leafLitter'));
   });
 
   it('builds varied low-poly deadwood and ground mat geometries with outward winding', () => {
@@ -262,7 +278,7 @@ describe('Forest floor visual restoration & visibility', () => {
     expect(vegSrc).toContain('nearRottingWood?: boolean;');
     expect(vegSrc).toContain('if (ctx.nearRottingWood !== undefined) base.nearRottingWood = ctx.nearRottingWood;');
     expect(vegSrc).toContain('psx-veg-v7-');
-    expect(shaderSrc).toContain('psx-biome-terrain-v23-');
+    expect(shaderSrc).toContain('psx-biome-terrain-v37-');
 
     for (const bucket of [
       'nearLogsMossy',
@@ -306,7 +322,7 @@ describe('Forest floor visual restoration & visibility', () => {
     mossyLog.dispose();
 
     const vegSrc = readFileSync(resolve('src/world/vegetation.ts'), 'utf8');
-    expect(vegSrc).toContain('psx-veg-v5-${tag}');
+    expect(vegSrc).toContain('psx-veg-v7-${tag}');
     expect(vegSrc).toContain('smoothstep(0.70, 0.94, vLogUp)');
 
     const foliageSrc = readFileSync(resolve('src/textures/foliage.ts'), 'utf8');
@@ -317,5 +333,58 @@ describe('Forest floor visual restoration & visibility', () => {
     expect(foliageSrc).toContain('downscaleAlphaCut(hi, outW, outH, true, true, PINE_BARK_PALETTE, barkSnap)');
     expect(foliageSrc).toContain('downscaleAlphaCut(hi, out, out, true, true, WILLOW_BARK_PALETTE, barkSnap)');
     expect((foliageSrc.match(/barkSnap\s*\)/g) ?? []).length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('encodes distinct pine vs spruce and birch vs beech ratios in buildTreeLitterMap without cross-litter', () => {
+    const sampleCenter = (species: number) => {
+      const res = buildTreeLitterMap(
+        {
+          cellSizeM: 64,
+          spacingM: 8,
+          seed: 1,
+          totalTrees: 1,
+          cells: [
+            {
+              cx: 0,
+              cz: 0,
+              count: 1,
+              localX: new Uint16Array([32768]),
+              localZ: new Uint16Array([32768]),
+              species: new Uint8Array([species]),
+              size: new Uint16Array([32768]),
+              id: new Uint32Array([1]),
+            },
+          ],
+        },
+        256,
+        128,
+        128,
+      );
+      let maxR = 0;
+      let maxG = 0;
+      let maxB = 0;
+      for (let i = 0; i < res.rgba.length; i += 4) {
+        if (res.rgba[i] > maxR) maxR = res.rgba[i];
+        if (res.rgba[i + 1] > maxG) maxG = res.rgba[i + 1];
+        if (res.rgba[i + 2] > maxB) maxB = res.rgba[i + 2];
+      }
+      return { maxR, maxG, maxB };
+    };
+
+    const pine = sampleCenter(SPECIES_PINE);
+    const spruce = sampleCenter(SPECIES_CONIFER);
+    const birch = sampleCenter(SPECIES_BIRCH);
+    const beech = sampleCenter(SPECIES_BEECH);
+
+    // Zero cross-contamination in pure stands
+    expect(pine.maxR).toBe(0);
+    expect(spruce.maxR).toBe(0);
+    expect(birch.maxG).toBe(0);
+    expect(beech.maxG).toBe(0);
+
+    // Pine is drier (lower moss/needle ratio) than spruce
+    expect(pine.maxB / Math.max(1, pine.maxG)).toBeLessThan(spruce.maxB / Math.max(1, spruce.maxG));
+    // Birch is lighter/drier (lower moss/leaf ratio) than beech
+    expect(birch.maxB / Math.max(1, birch.maxR)).toBeLessThan(beech.maxB / Math.max(1, beech.maxR));
   });
 });
