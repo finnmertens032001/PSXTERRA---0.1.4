@@ -199,7 +199,15 @@ export function createTerrainMaterial(
               gRim = max(gRim, smoothstep(0.62, 0.94, nd) * (1.0 - smoothstep(1.06, 1.46, nd)));
             }
             if (gClear > 0.01 || gRim > 0.01) {
-              float mPatch = sin(vTerrainWorldPos.x * 0.075) * cos(vTerrainWorldPos.z * 0.071) * 0.5 + 0.5;
+              vec2 gp = vTerrainWorldPos.xz * 0.045;
+              vec2 gi2 = floor(gp);
+              vec2 gf2 = gp - gi2;
+              vec2 gu2 = gf2 * gf2 * (3.0 - 2.0 * gf2);
+              float gh00 = fract(sin(dot(gi2, vec2(127.1, 311.7))) * 43758.5453);
+              float gh10 = fract(sin(dot(gi2 + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+              float gh01 = fract(sin(dot(gi2 + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+              float gh11 = fract(sin(dot(gi2 + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+              float mPatch = mix(mix(gh00, gh10, gu2.x), mix(gh01, gh11, gu2.x), gu2.y);
               vec3 gladeGrass = mix(vec3(0.46, 0.66, 0.16), vec3(0.76, 0.78, 0.22), mPatch);
               vec3 mossyRim = vec3(0.30, 0.42, 0.20);
               sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, gladeGrass, gClear * uGladeGolden * 0.72);

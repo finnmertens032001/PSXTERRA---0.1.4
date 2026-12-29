@@ -180,12 +180,14 @@ export async function loadMapFromDb(
             lakeDensity: data.params.lakeDensity ?? data.params.riverDensity ?? 1.0,
             lakeMinSize: data.params.lakeMinSize ?? 1.0,
             lakeDepth: data.params.lakeDepth ?? 1.0,
+            autoLakeDepthM: data.params.autoLakeDepthM ?? 0,
             wetlandPools: data.params.wetlandPools ?? true,
           };
           data.removedTreeIds = Array.isArray(data.removedTreeIds) ? data.removedTreeIds : [];
           data.removedLogKeys = Array.isArray(data.removedLogKeys) ? data.removedLogKeys : [];
           data.removedStumpKeys = Array.isArray(data.removedStumpKeys) ? data.removedStumpKeys : [];
           data.removedStoneKeys = Array.isArray(data.removedStoneKeys) ? data.removedStoneKeys : [];
+          data.removedSaplingKeys = Array.isArray(data.removedSaplingKeys) ? data.removedSaplingKeys : [];
           if (torchState) {
             data.placedTorches = sanitizePlacedTorches(torchState.placedTorches);
             data.torchCount =
@@ -906,6 +908,7 @@ export function deserializeMapPayload(text: string): { meta: SavedMapMeta; data:
       lakeDensity: parsed.data.params.lakeDensity ?? parsed.data.params.riverDensity ?? 1.0,
       lakeMinSize: parsed.data.params.lakeMinSize ?? 1.0,
       lakeDepth: parsed.data.params.lakeDepth ?? 1.0,
+      autoLakeDepthM: parsed.data.params.autoLakeDepthM ?? 0,
       wetlandPools: parsed.data.params.wetlandPools ?? true,
       snowMode: parsed.data.params.snowMode ?? 'auto',
       snowLineM: parsed.data.params.snowLineM ?? 1700,

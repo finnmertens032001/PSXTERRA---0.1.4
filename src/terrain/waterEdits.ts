@@ -618,6 +618,7 @@ export function markAndCarveLakeBeds(
   spacingM: number,
   lakeDepthScale = 1.0,
   lakeOverrides?: Record<string, LakeOverride>,
+  autoLakeDepthM = 0,
 ): void {
   const half = sizeM * 0.5;
   const interiorShoreM = Math.max(spacingM * 0.95, 3.8);
@@ -662,14 +663,18 @@ export function markAndCarveLakeBeds(
 
       // Estimate approximate lake radius so bigger lakes get deeper while wetland pools stay shallow
       const approxRadiusM = Math.sqrt((wetCount * spacingM * spacingM) / Math.PI);
-      const baseMaxLakeDepth =
-        lake.waterKind === 'wetlandPool'
+      const manualAutoDepth = lake.isAuto && autoLakeDepthM > 0;
+      const baseMaxLakeDepth = manualAutoDepth
+        ? autoLakeDepthM
+        : lake.waterKind === 'wetlandPool'
           ? clamp(0.45 + Math.pow(approxRadiusM, 0.35) * 0.14, 0.42, 1.35)
           : lake.waterKind === 'pond'
             ? clamp(0.85 + Math.pow(approxRadiusM, 0.46) * 0.32, 0.65, 6.5)
             : clamp(1.2 + Math.pow(approxRadiusM, 0.52) * 0.45, 0.8, 20.0);
       const depthMult = lake.isAuto
-        ? clamp(lakeDepthScale * (lakeOverrides?.[lake.editId]?.depthScale ?? 1.0), 0.2, 3.0)
+        ? manualAutoDepth
+          ? clamp(lakeOverrides?.[lake.editId]?.depthScale ?? 1.0, 0.2, 3.0)
+          : clamp(lakeDepthScale * (lakeOverrides?.[lake.editId]?.depthScale ?? 1.0), 0.2, 3.0)
         : 1.0;
       const maxLakeDepth = clamp(baseMaxLakeDepth * depthMult, 0.38, 24.0);
 

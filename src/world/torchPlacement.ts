@@ -31,6 +31,8 @@ export interface TorchTreeCollider {
   z: number;
   heightM: number;
   radiusM: number;
+  /** True when this collider represents a small breakable sapling (drops sticks only). */
+  isSapling?: boolean;
 }
 
 export interface TorchLogCollider {

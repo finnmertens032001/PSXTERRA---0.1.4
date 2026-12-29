@@ -1465,8 +1465,28 @@ export function computeMapEcology(opts: {
     const cwG = estimateClimateWeights(lat, opts.lon ?? 0, altR);
     return cwG.hotDesert <= 0.15 && cwG.savanna <= 0.20 && cwG.tropicalRainforest <= 0.20 && cwG.mediterranean <= 0.45;
   };
-  const glades = (opts.sunnyGlades ?? []).filter((g) => isGladeClimateAllowed(g.cx, g.cz));
-  const mtnGlades = (opts.mountainConiferGlades ?? []).filter((g) => isGladeClimateAllowed(g.cx, g.cz));
+  const isGladeSurroundedByForest = (g: BakedSunnyGladeSite): boolean => {
+    const ca = Math.cos(g.angle);
+    const sa = Math.sin(g.angle);
+    let innerHits = 0;
+    let outerHits = 0;
+    for (let k = 0; k < 8; k++) {
+      const theta = (k * Math.PI) / 4;
+      const dx0 = Math.cos(theta) * g.radiusM * Math.max(1, g.aspect);
+      const dz0 = Math.sin(theta) * g.radiusM;
+      const rx = dx0 * ca - dz0 * sa;
+      const rz = dx0 * sa + dz0 * ca;
+      const igx = clamp(Math.round(((g.cx + rx * 1.25 + half) / Math.max(1, sizeM)) * (n - 1)), 0, n - 1);
+      const igz = clamp(Math.round(((g.cz + rz * 1.25 + half) / Math.max(1, sizeM)) * (n - 1)), 0, n - 1);
+      if (warpedBiomeMask[igz * n + igx] === BIOME_FOREST) innerHits++;
+      const ogx = clamp(Math.round(((g.cx + rx * 1.55 + half) / Math.max(1, sizeM)) * (n - 1)), 0, n - 1);
+      const ogz = clamp(Math.round(((g.cz + rz * 1.55 + half) / Math.max(1, sizeM)) * (n - 1)), 0, n - 1);
+      if (warpedBiomeMask[ogz * n + ogx] === BIOME_FOREST) outerHits++;
+    }
+    return innerHits >= 6 && outerHits >= 6;
+  };
+  const glades = (opts.sunnyGlades ?? []).filter((g) => isGladeClimateAllowed(g.cx, g.cz) && isGladeSurroundedByForest(g));
+  const mtnGlades = (opts.mountainConiferGlades ?? []).filter((g) => isGladeClimateAllowed(g.cx, g.cz) && isGladeSurroundedByForest(g));
   const valStep = Math.max(2, Math.min(4, Math.round(n / 48)));
 
   for (let z = 0; z < n; z++) {

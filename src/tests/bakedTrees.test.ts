@@ -524,4 +524,26 @@ describe('bakedTrees deterministic system', () => {
       expect(blk.heightSpread).toBeLessThanOrEqual(0.85);
     }
   });
+
+  it('never spawns a circular ring of glade or spruce trees inside open treeless terrain', () => {
+    const f = buildSyntheticFixture();
+    // Wipe forest density completely to represent open treeless grassland
+    f.forestField.density.fill(0);
+    f.forestField.species.fill(SPECIES_NONE);
+    f.forestField.coverage = 0;
+
+    const baked = bakeTreesForMap({
+      ...f,
+      sunnyGlades: [
+        { id: 1, cx: 0, cz: 0, radiusM: 52, aspect: 1.2, angle: 0.4, organic: true },
+      ],
+      mountainConiferGlades: [
+        { id: 1001, cx: 260, cz: 260, radiusM: 60, aspect: 1.3, angle: 0.9, organic: true },
+      ],
+      spacingM: TREE_SPACING_M,
+      cellSizeM: TREE_CELL_M,
+    });
+
+    expect(baked.totalTrees).toBe(0);
+  });
 });

@@ -108,6 +108,8 @@ export interface MapSliderParams {
   lakeDensity: number;
   lakeMinSize: number;
   lakeDepth: number;
+  /** Optional manual target max depth (metres) for auto lakes & ponds; 0 keeps automatic basin depth. */
+  autoLakeDepthM?: number;
   wetlandPools: boolean;
   beachWidth: number;
   snowMode: SnowMode;
@@ -140,6 +142,7 @@ export const DEFAULT_MAP_SLIDERS: MapSliderParams = {
   lakeDensity: 1.0,
   lakeMinSize: 1.0,
   lakeDepth: 1.0,
+  autoLakeDepthM: 0,
   wetlandPools: true,
   beachWidth: 1.0,
   snowMode: 'auto',
@@ -563,6 +566,8 @@ export interface GeneratedMapData {
   removedStumpKeys?: string[];
   /** Removed procedural ground stone keys persisted with the map save. */
   removedStoneKeys?: string[];
+  /** Removed procedural tree sapling keys persisted with the map save. */
+  removedSaplingKeys?: string[];
   preview: MapPreviewData;
 }
 

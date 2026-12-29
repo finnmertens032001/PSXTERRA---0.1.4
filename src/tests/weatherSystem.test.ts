@@ -155,3 +155,39 @@ describe('Gradual rain-to-snow transition', () => {
     expect(w.getState().localSnowFactor).toBeGreaterThan(0.98);
   });
 });
+
+describe('Auto weather rain frequency and variation', () => {
+  it('stays clear for at least 10 minutes after temperate map load instead of always raining at ~2-5 minutes', () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const w = new WeatherSystem(0.4);
+      w.seedRng(seed * 9973);
+      w.resetAutoCycle('temperate');
+      for (let i = 0; i < 590; i++) w.update(0.5); // 295s (~5 min)
+      for (let i = 0; i < 590; i++) w.update(0.5); // 590s (~9.8 min)
+      expect(w.getState().activeKind).toBe('clear');
+      expect(w.getState().rainIntensity).toBe(0);
+    }
+  });
+
+  it('produces predominantly clear weather in temperate auto mode with varied transitions across seeds', () => {
+    let totalTicks = 0;
+    let clearTicks = 0;
+    const firstRainTick: number[] = [];
+    for (let seed = 1; seed <= 6; seed++) {
+      const w = new WeatherSystem(0.4);
+      w.seedRng(seed * 7919);
+      w.resetAutoCycle('temperate');
+      let seenRainAt = -1;
+      for (let i = 0; i < 7200; i++) {
+        w.update(0.5); // 3600s = 1 hour per seed
+        totalTicks++;
+        if (w.getState().activeKind === 'clear') clearTicks++;
+        else if (seenRainAt === -1) seenRainAt = i;
+      }
+      firstRainTick.push(seenRainAt);
+    }
+    expect(clearTicks / totalTicks).toBeGreaterThan(0.75);
+    expect(new Set(firstRainTick).size).toBeGreaterThan(1);
+  });
+});
+

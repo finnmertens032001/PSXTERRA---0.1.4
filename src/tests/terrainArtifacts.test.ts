@@ -135,4 +135,19 @@ describe('Terrain artifact fixes', () => {
     expect(gladeFxSrc).not.toContain('HAZE_FRAG');
     expect(gladeFxSrc).not.toContain('HAZE_VERT');
   });
+
+  it('replaces repeating sin*cos checkerboard terrain patches with isotropic value noise', () => {
+    const biomeSrc = readFileSync(resolve('src/terrain/biomeTerrainShader.ts'), 'utf8');
+    const outerSrc = readFileSync(resolve('src/terrain/outerLandscapeRenderer.ts'), 'utf8');
+    const terrainSrc = readFileSync(resolve('src/terrain/terrainShader.ts'), 'utf8');
+
+    expect(biomeSrc).toContain('float valueNoise2D(');
+    expect(biomeSrc).toContain('float fbm2Terrain(');
+    expect(biomeSrc).not.toContain('sin(wx * 0.034 + cos(wz * 0.029)) * cos(wz * 0.031');
+    expect(biomeSrc).not.toContain('sin(wx * 0.095 + cos(wz * 0.081)) * cos(wz * 0.089');
+    expect(biomeSrc).not.toContain('sin(vBiomeWorldPos.x * 0.11 + vBiomeWorldPos.z * 0.095) * cos(');
+    expect(outerSrc).toContain('float outerNoise2D(');
+    expect(outerSrc).not.toContain('sin(vOuterWorldPos.x * 0.020 + cos(vOuterWorldPos.z * 0.017)) * cos(');
+    expect(terrainSrc).not.toContain('sin(vTerrainWorldPos.x * 0.075) * cos(vTerrainWorldPos.z * 0.071)');
+  });
 });

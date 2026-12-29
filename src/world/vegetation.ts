@@ -17,9 +17,11 @@ import type { BlobCaster } from './blobShadows';
 import type { TorchRockCollider, TorchStumpCollider } from './torchPlacement';
 import {
   makeLogKey,
+  makeSaplingKey,
   makeStoneKey,
   makeStumpKey,
   type ChoppableLogCollider,
+  type ChoppableSaplingCollider,
   type ChoppableStoneCollider,
   type ChoppableStumpCollider,
 } from './woodChoppingState';
@@ -268,6 +270,7 @@ interface CachedCell {
   choppableLogs: ChoppableLogCollider[];
   choppableStumps: ChoppableStumpCollider[];
   choppableStones: ChoppableStoneCollider[];
+  choppableSaplings: ChoppableSaplingCollider[];
   treeCount: number;
   undergrowthCount: number;
   stale?: boolean;
@@ -1166,7 +1169,10 @@ function makeFoliageBandMaterial(
                   float _vcSat = (_vcMx - _vcMn) / max(_vcMx, 0.004);
                   bool _vcLeaf = ((_vcSat > 0.28) && (_vcTex.g > _vcTex.r * 1.03 || _vcTex.b > _vcTex.r * 1.05 || (_vcTex.g > _vcTex.r * 0.90 && _vcTex.g > _vcTex.b * 1.25)))
                     || ${isDeciduous ? '(_vcSat > 0.50 && _vcTex.r > 0.09 && _vcTex.g > _vcTex.b * 1.4 && vVegQuadUv.y > 0.22)' : 'false'};
-                  bool _vUse = (sampledDiffuseColor.a >= 0.45) ? (_vcTex.a < 0.45 || _vcLeaf) : (_vcTex.a >= 0.45 && _vcLeaf);
+                  bool _vOuterRim = abs(vVegQuadUv.x - 0.5) > 0.28 || vVegQuadUv.y > 0.78;
+                  bool _vUse = (sampledDiffuseColor.a >= 0.45)
+                    ? ((_vOuterRim && _vcTex.a < 0.45) || (_vcTex.a >= 0.45 && _vcLeaf))
+                    : (_vcTex.a >= 0.45 && _vcLeaf);
                   if (_vUse) sampledDiffuseColor = _vcTex;
                 }
               }
@@ -1719,6 +1725,7 @@ export class VegetationSystem {
   private readonly removedLogKeys = new Set<string>();
   private readonly removedStumpKeys = new Set<string>();
   private readonly removedStoneKeys = new Set<string>();
+  private readonly removedSaplingKeys = new Set<string>();
   private activeCounts: VegetationCounts = { nearTrees: 0, midClumps: 0, undergrowth: 0 };
   private lastPlayerX = Infinity;
   private lastPlayerZ = Infinity;
@@ -2315,9 +2322,11 @@ export class VegetationSystem {
           };
         }
         if (nd < 1.38) {
-          // Lush natural framing ring of tall conifers, broadleaf oaks & birches (matches ref images)
-          const ringT = 1.0 - Math.abs((nd - 1.12) / 0.26);
-          const ringD = clamp(0.62 + ringT * 0.34, 0.58, 0.96);
+          // Only feather the rim where real surrounding forest exists — never invent a ring on treeless ground
+          if (!base || base.density < 0.14) {
+            return base;
+          }
+          const ringT = clamp((nd - 0.88) / 0.50, 0, 1);
           const roll = hash2D(Math.floor(wx * 0.08), Math.floor(wz * 0.08), 9613 + g.id);
           const sp =
             roll > 0.62
@@ -2328,11 +2337,11 @@ export class VegetationSystem {
                   ? SPECIES_CONIFER
                   : SPECIES_PINE;
           return {
-            density: Math.max(base?.density ?? 0, ringD),
+            density: base.density * clamp(0.55 + ringT * 0.45, 0.55, 1.0),
             species: sp,
-            heightM: Math.max(base?.heightM ?? 20, 22 + roll * 9),
-            shrubDensity: Math.max(base?.shrubDensity ?? 0.5, 0.72),
-            forestType: base?.forestType ?? FOREST_TYPE_SUNNY_GLADE,
+            heightM: Math.max(base.heightM, 18 + roll * 9),
+            shrubDensity: Math.max(base.shrubDensity, 0.62),
+            forestType: base.forestType ?? FOREST_TYPE_SUNNY_GLADE,
           };
         }
       }
@@ -2451,6 +2460,7 @@ export class VegetationSystem {
         choppableLogs: [],
         choppableStumps: [],
         choppableStones: [],
+        choppableSaplings: [],
         treeCount: 0,
         undergrowthCount: 0,
       };
@@ -2607,6 +2617,7 @@ export class VegetationSystem {
     const choppableLogs: ChoppableLogCollider[] = [];
     const choppableStumps: ChoppableStumpCollider[] = [];
     const choppableStones: ChoppableStoneCollider[] = [];
+    const choppableSaplings: ChoppableSaplingCollider[] = [];
 
     let minY = centerH;
     let maxY = centerH;
@@ -3072,6 +3083,19 @@ export class VegetationSystem {
           ) {
             continue;
           }
+          const saplingKey = makeSaplingKey(inst.wx, inst.wz);
+          if (this.removedSaplingKeys.has(saplingKey)) {
+            continue;
+          }
+          choppableSaplings.push({
+            key: saplingKey,
+            x: inst.wx,
+            baseY: h,
+            z: inst.wz,
+            radiusM: clamp(inst.widthM * 0.20, 0.14, 0.34),
+            heightM: clamp(inst.heightM, 1.0, 6.0),
+            species: inst.species,
+          });
           if (inst.species === SPECIES_MTN_SAPLING) {
             _pos.set(inst.wx, h - 0.18, inst.wz);
             _euler.set(0, inst.yaw, 0);
@@ -3289,6 +3313,7 @@ export class VegetationSystem {
       choppableLogs,
       choppableStumps,
       choppableStones,
+      choppableSaplings,
       treeCount,
       undergrowthCount,
     };
@@ -4519,6 +4544,66 @@ export class VegetationSystem {
     this.invalidateCells();
   }
 
+  collectNearbyChoppableSaplings(px: number, pz: number, radiusM: number, out: ChoppableSaplingCollider[]): void {
+    if (!this.cfg.ENABLE_DENSE_FOREST) return;
+    const gx0 = Math.floor((px - radiusM) / NEAR_CELL_M);
+    const gx1 = Math.floor((px + radiusM) / NEAR_CELL_M);
+    const gz0 = Math.floor((pz - radiusM) / NEAR_CELL_M);
+    const gz1 = Math.floor((pz + radiusM) / NEAR_CELL_M);
+    const maxSq = radiusM * radiusM;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = this.nearCells.get(`near:${gx},${gz}`);
+        if (!cell) continue;
+        const list = cell.choppableSaplings;
+        for (let i = 0; i < list.length; i++) {
+          const sp = list[i];
+          const dx = sp.x - px;
+          const dz = sp.z - pz;
+          if (dx * dx + dz * dz <= maxSq) out.push(sp);
+        }
+      }
+    }
+  }
+
+  removeSaplingByKey(key: string): boolean {
+    if (this.removedSaplingKeys.has(key)) return false;
+    this.removedSaplingKeys.add(key);
+    for (const [cellKey, cell] of this.nearCells.entries()) {
+      for (let i = 0; i < cell.choppableSaplings.length; i++) {
+        const sp = cell.choppableSaplings[i];
+        if (sp.key === key) {
+          const hid =
+            this.hideInstanceAtXZ(cell.saplingsMtn, this.nearSaplingsMtn, sp.x, sp.z) ||
+            this.hideInstanceAtXZ(cell.saplingsConifer, this.nearSaplingsConifer, sp.x, sp.z) ||
+            this.hideInstanceAtXZ(cell.saplingsBroad, this.nearSaplingsBroad, sp.x, sp.z);
+          if (hid) {
+            cell.choppableSaplings.splice(i, 1);
+            return true;
+          }
+          const rebuilt = this.buildCachedCell(cell.cellX, cell.cellZ);
+          if (rebuilt) this.nearCells.set(cellKey, rebuilt);
+          else this.nearCells.delete(cellKey);
+          this.packDirty = true;
+          return true;
+        }
+      }
+    }
+    return true;
+  }
+
+  getRemovedSaplingKeys(): string[] {
+    return Array.from(this.removedSaplingKeys);
+  }
+
+  setRemovedSaplingKeys(saplingKeys: ReadonlyArray<string>): void {
+    this.removedSaplingKeys.clear();
+    for (let i = 0; i < saplingKeys.length; i++) {
+      if (typeof saplingKeys[i] === 'string' && saplingKeys[i]) this.removedSaplingKeys.add(saplingKeys[i]);
+    }
+    this.invalidateCells();
+  }
+
   setRemovedWoodKeys(logKeys: ReadonlyArray<string>, stumpKeys: ReadonlyArray<string>): void {
     this.removedLogKeys.clear();
     this.removedStumpKeys.clear();
@@ -4539,6 +4624,7 @@ export class VegetationSystem {
     this.removedLogKeys.clear();
     this.removedStumpKeys.clear();
     this.removedStoneKeys.clear();
+    this.removedSaplingKeys.clear();
     this.invalidateCells();
     this.activeCounts = { nearTrees: 0, midClumps: 0, undergrowth: 0 };
   }

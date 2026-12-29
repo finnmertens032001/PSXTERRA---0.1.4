@@ -482,20 +482,43 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
   const accumMap = new Map<string, CellAccum>();
   let totalTrees = 0;
 
-  // Defensive guard: ignore any stale glade sitting in hot desert, palm oasis, savanna, rainforest, or Med lowlands
+  // Defensive guard: ignore any stale glade sitting in warm/arid zones OR lacking real surrounding forest
   const isGladeAllowedByField = (g: SunnyGladeSite): boolean => {
-    const tw = forestField.typeWeights;
-    if (!tw || tw.length < forestField.size * forestField.size * FOREST_WEIGHT_COUNT) return true;
     const fn = forestField.size;
-    const gx = clamp(Math.round(((g.cx + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
-    const gz = clamp(Math.round(((g.cz + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
-    const off = (gz * fn + gx) * FOREST_WEIGHT_COUNT;
-    const medW = (tw[off + 8] ?? 0) / 255;
-    const palmW = (tw[off + 11] ?? 0) / 255;
-    const savW = (tw[off + 12] ?? 0) / 255;
-    const desW = (tw[off + 13] ?? 0) / 255;
-    const trfW = (tw[off + 14] ?? 0) / 255;
-    return desW < 0.15 && palmW < 0.20 && savW < 0.20 && trfW < 0.20 && medW < 0.45;
+    const tw = forestField.typeWeights;
+    if (tw && tw.length >= fn * fn * FOREST_WEIGHT_COUNT) {
+      const gx = clamp(Math.round(((g.cx + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+      const gz = clamp(Math.round(((g.cz + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+      const off = (gz * fn + gx) * FOREST_WEIGHT_COUNT;
+      const medW = (tw[off + 8] ?? 0) / 255;
+      const palmW = (tw[off + 11] ?? 0) / 255;
+      const savW = (tw[off + 12] ?? 0) / 255;
+      const desW = (tw[off + 13] ?? 0) / 255;
+      const trfW = (tw[off + 14] ?? 0) / 255;
+      if (!(desW < 0.15 && palmW < 0.20 && savW < 0.20 && trfW < 0.20 && medW < 0.45)) return false;
+    }
+    const ca = Math.cos(g.angle);
+    const sa = Math.sin(g.angle);
+    const densityArr = forestField.density;
+    if (densityArr && densityArr.length >= fn * fn) {
+      let innerForest = 0;
+      let outerForest = 0;
+      for (let k = 0; k < 8; k++) {
+        const theta = (k * Math.PI) / 4;
+        const dx0 = Math.cos(theta) * g.radiusM * Math.max(1, g.aspect);
+        const dz0 = Math.sin(theta) * g.radiusM;
+        const rx = dx0 * ca - dz0 * sa;
+        const rz = dx0 * sa + dz0 * ca;
+        const ixg = clamp(Math.round(((g.cx + rx * 1.25 + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+        const izg = clamp(Math.round(((g.cz + rz * 1.25 + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+        if (densityArr[izg * fn + ixg] >= 36) innerForest++;
+        const oxg = clamp(Math.round(((g.cx + rx * 1.55 + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+        const ozg = clamp(Math.round(((g.cz + rz * 1.55 + halfM) / Math.max(1, sizeM)) * (fn - 1)), 0, fn - 1);
+        if (densityArr[ozg * fn + oxg] >= 36) outerForest++;
+      }
+      if (innerForest < 6 || outerForest < 6) return false;
+    }
+    return true;
   };
   // Pre-compute max glade bounding radius squared for fast rejection outside irregular glades
   const gladeBounds = glades.filter(isGladeAllowedByField).map((g) => ({
@@ -578,8 +601,13 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
             sampleDensity = 0;
             break;
           }
-          const ringT = 1.0 - Math.abs((nd - 1.12) / 0.26);
-          const ringD = clamp(0.62 + ringT * 0.34, 0.58, 0.96);
+          // Only feather trees along the real surrounding forest edge — NEVER invent a circular ring on open ground
+          if (base.density < 0.14) {
+            gladeHandled = true;
+            sampleDensity = base.density;
+            break;
+          }
+          const ringT = clamp((nd - 0.88) / 0.50, 0, 1);
           const roll = hash2D(Math.floor(wx * 0.08), Math.floor(wz * 0.08), 9613 + gb.site.id);
           sampleSpecies =
             roll > 0.62
@@ -589,8 +617,8 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
                 : roll > 0.22
                   ? SPECIES_CONIFER
                   : SPECIES_PINE;
-          sampleDensity = Math.max(base.density, ringD);
-          sampleHeightM = Math.max(base.heightM, 22 + roll * 9);
+          sampleDensity = base.density * clamp(0.55 + ringT * 0.45, 0.55, 1.0);
+          sampleHeightM = Math.max(base.heightM, 18 + roll * 9);
           insideGladeRing = true;
           gladeHandled = true;
           break;
@@ -615,6 +643,12 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
               sampleDensity = 0;
               break;
             }
+            // Only soften the existing conifer forest edge — NEVER invent a lonely spruce ring in open terrain
+            if (base.density < 0.14) {
+              gladeHandled = true;
+              sampleDensity = base.density;
+              break;
+            }
             const ringT = clamp((nd - 0.88) / 0.50, 0, 1); // 0 right at glade edge -> 1 merging into forest
             const roll = hash2D(Math.floor(wx * 0.09), Math.floor(wz * 0.09), 9743 + gb.site.id);
             sampleSpecies =
@@ -627,9 +661,9 @@ export function bakeTreesForMap(input: BakeTreesInput): BakedTreeData {
                     : roll > 0.18
                       ? SPECIES_MTN_FIR
                       : SPECIES_MTN_PINE;
-            sampleDensity = Math.max(base.density, clamp(0.28 + ringT * 0.68, 0.28, 0.96));
-            sampleHeightM = Math.max(base.heightM, 16 + roll * 14);
-            mtnGladeEdgeHeightMul = 0.36 + ringT * 0.44;
+            sampleDensity = base.density * clamp(0.42 + ringT * 0.58, 0.42, 1.0);
+            sampleHeightM = Math.max(base.heightM, 14 + roll * 12);
+            mtnGladeEdgeHeightMul = 0.42 + ringT * 0.46;
             insideGladeRing = true;
             insideMtnGladeRing = true;
             gladeHandled = true;

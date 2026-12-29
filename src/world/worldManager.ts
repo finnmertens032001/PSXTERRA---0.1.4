@@ -30,6 +30,7 @@ import type { DecodedBakedTree } from '../terrain/bakedTrees';
 import type { TorchRockCollider, TorchStumpCollider, TorchTreeCollider } from './torchPlacement';
 import type {
   ChoppableLogCollider,
+  ChoppableSaplingCollider,
   ChoppableStoneCollider,
   ChoppableStumpCollider,
 } from './woodChoppingState';
@@ -89,6 +90,7 @@ export class WorldManager {
     this.cfg = cfg;
     this.clock = new GameClock(cfg.DEFAULT_START_HOUR, new Date(), cfg.DEFAULT_TIME_SCALE_INDEX);
     this.weather = new WeatherSystem(cfg.CLOUD_COVERAGE);
+    this.weather.seedRng();
     this.sky = new SkySystem(scene, tex.sky);
     this.vegetation = new VegetationSystem(scene, tex.foliage, tex.bark, sampler, cfg, tex.props.boulder, woodLib);
     this.bakedTrees = new BakedTreeRenderer(scene, tex.foliage, tex.bark, sampler);
@@ -240,6 +242,23 @@ export class WorldManager {
 
   setRemovedStoneKeys(stoneKeys: ReadonlyArray<string>): void {
     this.vegetation.setRemovedStoneKeys(stoneKeys);
+  }
+
+  collectNearbyChoppableSaplings(px: number, pz: number, radiusM: number, out: ChoppableSaplingCollider[]): void {
+    out.length = 0;
+    this.vegetation.collectNearbyChoppableSaplings(px, pz, radiusM, out);
+  }
+
+  removeSaplingByKey(key: string): boolean {
+    return this.vegetation.removeSaplingByKey(key);
+  }
+
+  getRemovedSaplingKeys(): string[] {
+    return this.vegetation.getRemovedSaplingKeys();
+  }
+
+  setRemovedSaplingKeys(saplingKeys: ReadonlyArray<string>): void {
+    this.vegetation.setRemovedSaplingKeys(saplingKeys);
   }
 
   setSunnyGlades(sites: ReadonlyArray<SunnyGladeSite>): void {

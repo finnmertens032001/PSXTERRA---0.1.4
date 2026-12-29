@@ -145,6 +145,10 @@ function buildHolmOakTexture(snowy: boolean): THREE.CanvasTexture {
     [0.63, 0.23, 0.18, 0.14, 48],
     [0.50, 0.18, 0.17, 0.11, 40],
   ];
+  ctx.fillStyle = 'rgb(22,32,20)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.35, w * 0.25, h * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
   for (let i = 0; i < lobes.length; i++) {
     const [fx, fy, frx, fry, cnt] = lobes[i];
     paintLeafCluster(
@@ -222,6 +226,10 @@ function buildCorkOakTexture(snowy: boolean): THREE.CanvasTexture {
   ];
   for (let i = 0; i < pads.length; i++) {
     const [fx, fy, frx, fry, cnt] = pads[i];
+    ctx.fillStyle = 'rgb(32,46,28)';
+    ctx.beginPath();
+    ctx.ellipse(fx * w, fy * h, frx * w * 0.70, fry * h * 0.70, 0, 0, Math.PI * 2);
+    ctx.fill();
     paintLeafCluster(
       ctx,
       fx * w,
@@ -290,6 +298,10 @@ function buildAleppoPineTexture(snowy: boolean): THREE.CanvasTexture {
   }
   for (let i = 0; i < tufts.length; i++) {
     const [fx, fy, frx, fry, cnt] = tufts[i];
+    ctx.fillStyle = 'rgb(32,46,28)';
+    ctx.beginPath();
+    ctx.ellipse(fx * w, fy * h, frx * w * 0.72, fry * h * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
     paintLeafCluster(
       ctx,
       fx * w,
@@ -354,6 +366,10 @@ function buildUmbrellaPineTexture(snowy: boolean): THREE.CanvasTexture {
     [0.37, 0.12, 0.22, 0.06, 56],
     [0.63, 0.12, 0.22, 0.06, 56],
   ];
+  ctx.fillStyle = 'rgb(22,32,20)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.17, w * 0.28, h * 0.068, 0, 0, Math.PI * 2);
+  ctx.fill();
   for (let i = 0; i < dome.length; i++) {
     const [fx, fy, frx, fry, cnt] = dome[i];
     paintLeafCluster(

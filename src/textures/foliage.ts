@@ -642,9 +642,9 @@ function buildConiferTexture(): THREE.CanvasTexture {
 
     ctx.fillStyle = t < 3 ? 'rgb(36,60,36)' : 'rgb(36,36,12)';
     ctx.beginPath();
-    ctx.moveTo(cx, yBase - 46 - frac * 18);
-    ctx.lineTo(cx - halfSpan * 0.46, yBase + 22);
-    ctx.lineTo(cx + halfSpan * 0.46, yBase + 22);
+    ctx.moveTo(cx, yBase - 50 - frac * 22);
+    ctx.lineTo(cx - halfSpan * 0.58, yBase + 28);
+    ctx.lineTo(cx + halfSpan * 0.58, yBase + 28);
     ctx.closePath();
     ctx.fill();
 
@@ -750,6 +750,12 @@ function buildLeafCrown(size: number, seed: number, slender: boolean): THREE.Can
     ctx.lineTo(endX, endY);
     ctx.stroke();
   }
+
+  // Shaded inner crown core eliminates hollow interior sky holes while keeping outer silhouette organic
+  ctx.fillStyle = pickFoliageColor(0.14);
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - h * 0.01, w * (slender ? 0.17 : 0.24), h * (slender ? 0.22 : 0.20), 0, 0, Math.PI * 2);
+  ctx.fill();
 
   for (let i = 0; i < clusters; i++) {
     const a = hash1D(i * 23, seed) * Math.PI * 2;
@@ -863,6 +869,12 @@ function buildDwarfPineTexture(): THREE.CanvasTexture {
     ctx.quadraticCurveTo((x0 + x1) * 0.5, h * 0.80, x1, y1);
     ctx.stroke();
   }
+
+  // Low shaded shrub core behind outer needle cushions to prevent mid-crown hollow pockets
+  ctx.fillStyle = 'rgb(28,38,16)';
+  ctx.beginPath();
+  ctx.ellipse(w * 0.5, h * 0.72, w * 0.26, h * 0.15, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Organic layered feathery pine-needle cushions (no giant flat triangles, padded away from edges)
   const pads = 18;
@@ -1290,6 +1302,12 @@ function buildPineTexture(): THREE.CanvasTexture {
     ctx.lineTo(px, py + 4);
     ctx.stroke();
 
+    // Shaded inner pad core prevents hollow gaps inside each bough pad
+    ctx.fillStyle = 'rgb(26,42,20)';
+    ctx.beginPath();
+    ctx.ellipse(px, py + 2, w * pad.rx * 0.74, h * pad.ry * 0.78, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     for (let i = 0; i < 36; i++) {
       const a = hash1D(p * 89 + i * 17, 2503) * Math.PI * 2;
       const r = Math.sqrt(hash1D(p * 53 + i * 29, 2521));
@@ -1365,11 +1383,12 @@ function buildWillowTexture(): THREE.CanvasTexture {
   }
   const barkSnap = snapshotBarkLayer(hi);
 
-  // Back-layer deep shadowed dome canopy (gives volumetric rounded umbrella silhouette)
+  // Back-layer deep shadowed dome canopy (gives volumetric rounded umbrella silhouette without hollow arch)
   const backLobes = [
-    { x: 0.50, y: 0.23, rx: 0.28, ry: 0.15 },
-    { x: 0.31, y: 0.31, rx: 0.19, ry: 0.14 },
-    { x: 0.69, y: 0.32, rx: 0.19, ry: 0.14 },
+    { x: 0.50, y: 0.26, rx: 0.30, ry: 0.18 },
+    { x: 0.50, y: 0.36, rx: 0.24, ry: 0.12 },
+    { x: 0.31, y: 0.32, rx: 0.20, ry: 0.15 },
+    { x: 0.69, y: 0.33, rx: 0.20, ry: 0.15 },
     { x: 0.19, y: 0.41, rx: 0.11, ry: 0.12 },
     { x: 0.81, y: 0.42, rx: 0.11, ry: 0.12 },
   ];
@@ -1520,6 +1539,12 @@ function buildAutumnBroadleafTexture(): THREE.CanvasTexture {
     ctx.lineTo(cx + Math.sin(la) * len, startY - Math.cos(la * 0.65) * len * 0.85);
     ctx.stroke();
   }
+
+  // Shaded inner autumn core prevents hollow gaps inside the crown
+  ctx.fillStyle = palette[4];
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, w * 0.24, h * 0.20, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   for (let i = 0; i < 34; i++) {
     const a = hash1D(i * 23, 2711) * Math.PI * 2;
@@ -4078,6 +4103,12 @@ function buildMtnPineTexture(snowy: boolean): THREE.CanvasTexture {
     ctx.lineTo(px, py + 4);
     ctx.stroke();
 
+    // Shaded inner pad core prevents hollow gaps inside each bough pad
+    ctx.fillStyle = snowy ? 'rgb(58,68,62)' : 'rgb(22,38,18)';
+    ctx.beginPath();
+    ctx.ellipse(px, py + 2, w * pad.rx * 0.74, h * pad.ry * 0.78, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     for (let i = 0; i < 38; i++) {
       const a = hash1D(p * 89 + i * 17, 7433) * Math.PI * 2;
       const r = Math.sqrt(hash1D(p * 53 + i * 29, 7451));
@@ -4294,6 +4325,10 @@ function buildBeechTexture(): THREE.CanvasTexture {
 
   // Dense layered dome canopy (distinct smooth rounded silhouette vs ragged oak)
   const cy = h * 0.42;
+  ctx.fillStyle = 'rgb(24,38,18)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 4, w * 0.27, h * 0.20, 0, 0, Math.PI * 2);
+  ctx.fill();
   for (let pass = 0; pass < 2; pass++) {
     const count = pass === 0 ? 64 : 40;
     for (let i = 0; i < count; i++) {
@@ -4358,6 +4393,10 @@ function buildAspenTexture(): THREE.CanvasTexture {
   const barkSnap = snapshotBarkLayer(hi);
 
   // High narrow trembling column crown (starts ~44% down so pale tall stem reads clearly!)
+  ctx.fillStyle = 'rgb(40,56,24)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.34, w * 0.16, h * 0.17, 0, 0, Math.PI * 2);
+  ctx.fill();
   for (let i = 0; i < 84; i++) {
     const r1 = hash1D(i * 19, 8387);
     const r2 = hash1D(i * 37, 8389);
@@ -4432,6 +4471,12 @@ function buildMapleTexture(): THREE.CanvasTexture {
     ctx.moveTo(cx, Math.min(h * 0.76, lb.y * h + 74));
     ctx.lineTo(lb.x * w, lb.y * h);
     ctx.stroke();
+
+    // Shaded inner lobe core eliminates hollow gaps inside each bough cluster
+    ctx.fillStyle = 'rgb(36,48,20)';
+    ctx.beginPath();
+    ctx.ellipse(lb.x * w, lb.y * h, lb.r * w * 0.72, lb.r * w * 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
 
     for (let k = 0; k < 22; k++) {
       const a = hash1D(i * 61 + k * 11, 8527) * Math.PI * 2;
@@ -4551,6 +4596,11 @@ function buildAlderTexture(): THREE.CanvasTexture {
   ctx.stroke();
   const barkSnap = snapshotBarkLayer(hi);
 
+  // Shaded inner crown core keeps dense riverbank alder silhouette free of pinholes
+  ctx.fillStyle = 'rgb(20,36,18)';
+  ctx.beginPath();
+  ctx.ellipse(cx, h * 0.39, w * 0.18, h * 0.22, 0, 0, Math.PI * 2);
+  ctx.fill();
   for (let i = 0; i < 66; i++) {
     const r1 = hash1D(i * 23, 8731);
     const r2 = hash1D(i * 41, 8741);
@@ -4641,6 +4691,11 @@ function buildOldOakTexture(): THREE.CanvasTexture {
   ];
   for (let p = 0; p < pads.length; p++) {
     const pd = pads[p];
+    // Shaded inner core strictly inside each individual pad (keeps gnarled limbs readable)
+    ctx.fillStyle = 'rgb(24,32,16)';
+    ctx.beginPath();
+    ctx.ellipse(pd.x * w, pd.y * h, pd.rx * w * 0.74, pd.ry * h * 0.74, 0, 0, Math.PI * 2);
+    ctx.fill();
     for (let k = 0; k < 24; k++) {
       const a = hash1D(p * 71 + k * 13, 8831) * Math.PI * 2;
       const d = Math.pow(hash1D(p * 47 + k * 19, 8837), 0.62);

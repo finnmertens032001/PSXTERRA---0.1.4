@@ -854,6 +854,22 @@ export class MapGeneratorScreen {
         undefined,
         'Depth scale for auto-discovered lakes & ponds.',
       ),
+      this.makeSlider(
+        lakesBody,
+        'Auto Depth (m)',
+        0,
+        20.0,
+        0.5,
+        this.sliders.autoLakeDepthM ?? 0,
+        (v) => {
+          this.sliders.autoLakeDepthM = v;
+          this.updateAccordionSummaries();
+          this.requestLivePreview();
+          return v <= 0.01 ? 'Auto' : `${v.toFixed(1)} m`;
+        },
+        undefined,
+        'Manual max depth in metres for auto ponds & lakes (0 = Auto).',
+      ),
     );
     syncAutoLakeState();
 
@@ -1180,10 +1196,11 @@ export class MapGeneratorScreen {
         : 'Off',
     );
 
+    const autoDepthM = this.sliders.autoLakeDepthM ?? 0;
     this.accordion.setSummary(
       'lakes',
       this.sliders.autoLakes
-        ? `On · ${this.sliders.lakeDensity.toFixed(2)}× · Min ${this.sliders.lakeMinSize.toFixed(2)}×`
+        ? `On · ${this.sliders.lakeDensity.toFixed(2)}× · ${autoDepthM > 0 ? `${autoDepthM.toFixed(1)}m` : `Min ${this.sliders.lakeMinSize.toFixed(2)}×`}`
         : 'Off',
     );
 

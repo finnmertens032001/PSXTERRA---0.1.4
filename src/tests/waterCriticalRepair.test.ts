@@ -1364,5 +1364,64 @@ describe('Critical water system repair regressions', () => {
     expect(val.counts.invalidValue).toBe(0);
     expect(val.counts.seamMismatch).toBe(0);
   });
+
+  it('25. Manual autoLakeDepthM overrides auto pond/lake bed depth while 0 keeps automatic basin depth', () => {
+    const g = makeGrid(256, 4, () => 18);
+    const mg = 32;
+    const mask = new Uint8Array(mg * mg);
+    for (let z = 0; z < mg; z++) {
+      for (let x = 0; x < mg; x++) {
+        if (Math.hypot(x - 15.5, z - 15.5) <= 8) mask[z * mg + x] = 1;
+      }
+    }
+    const autoPond: ComputedLakeMesh = {
+      editId: 'auto_pond_depth_test',
+      type: 'fillLake',
+      levelM: 18,
+      isAuto: true,
+      waterKind: 'pond',
+      outline: [],
+      mask,
+      maskBounds: { minX: -64, minZ: -64, sizeM: 128, gridSize: mg },
+    };
+    const shallow = buildRiversAndCarve(
+      null,
+      g.heights.slice(),
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false, autoLakeDepthM: 1.5 },
+      [],
+      undefined,
+      [],
+      [autoPond],
+    );
+    const deep = buildRiversAndCarve(
+      null,
+      g.heights.slice(),
+      new Uint8Array(g.gridSize * g.gridSize),
+      g.gridSize,
+      g.sizeM,
+      g.spacingM,
+      g.minElev,
+      g.maxElev,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, seaLevelEnabled: false, autoLakeDepthM: 8.5 },
+      [],
+      undefined,
+      [],
+      [autoPond],
+    );
+    const maxDepth = (heights: Float32Array) => {
+      let d = 0;
+      for (let i = 0; i < heights.length; i++) d = Math.max(d, 18 - heights[i]);
+      return d;
+    };
+    expect(maxDepth(shallow.heights)).toBeCloseTo(1.5, 1);
+    expect(maxDepth(deep.heights)).toBeCloseTo(8.5, 1);
+  });
 });
+
 

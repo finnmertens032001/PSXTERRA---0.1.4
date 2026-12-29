@@ -186,11 +186,39 @@ export interface FindGladeSitesOptions {
   getWaterDistM: (x: number, z: number) => number;
   getSlopeDeg: (x: number, z: number) => number;
   isForestOrGrass?: (x: number, z: number) => boolean;
+  /** Strict forest-only check: when provided, glades require forest inside AND surrounding the full perimeter. */
+  isForest?: (x: number, z: number) => boolean;
   /** Returns true if snow covers world coordinate (x, z); Sunny Glades never spawn on snow. */
   isSnowy?: (x: number, z: number) => boolean;
   maxSites?: number;
   /** If true and no organic rare glade rolled on this map, guarantees one rare site exists for discovery/teleport */
   ensureOneFallback?: boolean;
+}
+
+/** Counts how many of 8 evenly spaced points around a glade's oriented ellipse perimeter pass `check`. */
+function countEllipsePerimeterMatches(
+  cx: number,
+  cz: number,
+  radiusM: number,
+  aspect: number,
+  angle: number,
+  scaleMult: number,
+  check: (x: number, z: number) => boolean,
+): number {
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  const rx = radiusM * aspect * scaleMult;
+  const rz = radiusM * scaleMult;
+  let hits = 0;
+  for (let k = 0; k < 8; k++) {
+    const theta = (k * Math.PI) / 4;
+    const lx = Math.cos(theta) * rx;
+    const lz = Math.sin(theta) * rz;
+    const wx = cx + lx * ca - lz * sa;
+    const wz = cz + lx * sa + lz * ca;
+    if (check(wx, wz)) hits++;
+  }
+  return hits;
 }
 
 /**
@@ -273,8 +301,14 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
         }
       }
 
+      if (opts.isForest && !opts.isForest(x, z)) continue;
+
       // Prefer sheltered gentle hollows surrounded by forest/grass rather than bare peaks
-      const forestBonus = opts.isForestOrGrass && opts.isForestOrGrass(x, z) ? 1.0 : 0.45;
+      const forestBonus = opts.isForest
+        ? 1.0
+        : opts.isForestOrGrass && opts.isForestOrGrass(x, z)
+          ? 1.0
+          : 0.45;
       const centerPref = 1.0 - clamp(Math.hypot(x, z) / Math.max(100, opts.halfM), 0, 1) * 0.4;
       const score = (14.5 - slope) * 1.4 + forestBonus * 14 + centerPref * 8 + r1 * 6;
       candidates.push({ x, z, score, r1, r2, idx });
@@ -294,6 +328,12 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
     const radiusM = lerp(80, 220, c.r1) * biomeScale;
     const aspect = lerp(1.12, 1.62, c.r2);
     const angle = hash2D(seedA + c.idx, seedB - c.idx, 9473) * Math.PI;
+    // Never place a glade clearing out in open treeless terrain; require surrounding forest around its real perimeter
+    if (opts.isForest) {
+      const innerHits = countEllipsePerimeterMatches(c.x, c.z, radiusM, aspect, angle, 1.22, opts.isForest);
+      const outerHits = countEllipsePerimeterMatches(c.x, c.z, radiusM, aspect, angle, 1.55, opts.isForest);
+      if (innerHits < 6 || outerHits < 6) return null;
+    }
     return {
       id: 1 + sites.length,
       cx: c.x,
@@ -310,10 +350,15 @@ export function findSunnyGladeSites(opts: FindGladeSitesOptions): SunnyGladeSite
     if (s) sites.push(s);
   }
 
-  // Fallback for biome teleport/preview: pick the single calmest flat site if rare roll produced 0
-  if (sites.length === 0 && opts.ensureOneFallback && candidates.length > 0) {
-    const fallback = tryPlace(candidates[0], false);
-    if (fallback) sites.push(fallback);
+  // Fallback for biome teleport/preview: pick the single calmest surrounded site if rare roll produced 0
+  if (sites.length === 0 && opts.ensureOneFallback) {
+    for (let i = 0; i < candidates.length; i++) {
+      const fallback = tryPlace(candidates[i], false);
+      if (fallback) {
+        sites.push(fallback);
+        break;
+      }
+    }
   }
 
   return sites;
@@ -426,15 +471,8 @@ export function findMountainConiferGladeSites(opts: FindMountainConiferGladeOpti
       );
       if (slopeMax > 17.5) continue;
 
-      // Prefer surrounding forest cover in cardinal directions
-      let forestNbs = 0;
-      if (opts.isMountainForest(x + 48, z)) forestNbs++;
-      if (opts.isMountainForest(x - 48, z)) forestNbs++;
-      if (opts.isMountainForest(x, z + 48)) forestNbs++;
-      if (opts.isMountainForest(x, z - 48)) forestNbs++;
-      if (forestNbs < 3) continue;
-
-      const score = (13.0 - slopeC) * 1.8 + forestNbs * 6 + r1 * 7;
+      // Score gently; full surrounding-forest validation runs below on the candidate's actual ellipse perimeter
+      const score = (13.0 - slopeC) * 1.8 + r1 * 7;
       candidates.push({ x, z, score, r1, r2, idx });
     }
   }
@@ -450,6 +488,15 @@ export function findMountainConiferGladeSites(opts: FindMountainConiferGladeOpti
     // Diameter 60–200 m -> radius 30–100 m
     const radiusM = lerp(32, 92, c.r1);
     const aspect = lerp(1.15, 1.58, c.r2);
+    const angle = hash2D(seedA + c.idx, seedB - c.idx, 14251) * Math.PI;
+    const maxExtent = radiusM * aspect * 1.55;
+    if (Math.abs(c.x) + maxExtent > opts.halfM - 20 || Math.abs(c.z) + maxExtent > opts.halfM - 20) continue;
+
+    // Require mountain forest completely surrounding the ACTUAL clearing perimeter (never lonely rings in open terrain)
+    const innerHits = countEllipsePerimeterMatches(c.x, c.z, radiusM, aspect, angle, 1.20, opts.isMountainForest);
+    const outerHits = countEllipsePerimeterMatches(c.x, c.z, radiusM, aspect, angle, 1.55, opts.isMountainForest);
+    if (innerHits < 7 || outerHits < 7) continue;
+
     let tooClose = false;
     for (const s of existing) {
       if (Math.hypot(s.cx - c.x, s.cz - c.z) < s.radiusM * s.aspect + radiusM * aspect + 140) {
@@ -472,7 +519,7 @@ export function findMountainConiferGladeSites(opts: FindMountainConiferGladeOpti
       cz: c.z,
       radiusM,
       aspect,
-      angle: hash2D(seedA + c.idx, seedB - c.idx, 14251) * Math.PI,
+      angle,
       organic: true,
     });
   }

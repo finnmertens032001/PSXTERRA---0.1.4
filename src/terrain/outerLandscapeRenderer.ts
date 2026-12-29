@@ -1117,7 +1117,7 @@ export class OuterLandscapeRenderer {
       side: THREE.FrontSide,
       fog: true,
     });
-    mat.customProgramCacheKey = () => 'psx-outer-landscape-v6';
+    mat.customProgramCacheKey = () => 'psx-outer-landscape-v7';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uCameraPos = this.treeUniforms.uCameraPos;
       shader.uniforms.uSnowEnabled = this.treeUniforms.uSnowEnabled;
@@ -1142,7 +1142,23 @@ export class OuterLandscapeRenderer {
           uniform vec3 uCameraPos;
           uniform float uSnowEnabled;
           varying vec3 vOuterWorldPos;
-          varying vec3 vOuterWorldNormal;`,
+          varying vec3 vOuterWorldNormal;
+          float outerHash21(vec2 pRaw) {
+            vec2 p = mod(pRaw, 1024.0);
+            vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+          }
+          float outerNoise2D(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = p - i;
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            float a = outerHash21(i);
+            float b = outerHash21(i + vec2(1.0, 0.0));
+            float c = outerHash21(i + vec2(0.0, 1.0));
+            float d = outerHash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+          }`,
         )
         .replace(
           '#include <map_fragment>',
@@ -1151,10 +1167,12 @@ export class OuterLandscapeRenderer {
           float outerDist = length(vOuterWorldPos.xz - uCameraPos.xz);
           float hiFreqKeep = 1.0 - smoothstep(250.0, 650.0, outerDist);
           float farCanopyMix = smoothstep(900.0, 2600.0, outerDist);
-          // Smooth woodland macro break-up without distant high-frequency speckle noise
-          float bumpA = sin(vOuterWorldPos.x * 0.020 + cos(vOuterWorldPos.z * 0.017)) * cos(vOuterWorldPos.z * 0.021);
-          float bumpB = sin(vOuterWorldPos.x * 0.068 - vOuterWorldPos.z * 0.059) * hiFreqKeep;
-          float macroShade = 0.90 + 0.09 * bumpA + 0.04 * bumpB;
+          // Smooth organic woodland macro break-up (no sin*cos checkerboard grid or distant speckle noise)
+          vec2 owp = vOuterWorldPos.xz;
+          vec2 owpR = vec2(owp.x * 0.78 - owp.y * 0.62, owp.x * 0.62 + owp.y * 0.78);
+          float bumpA = (outerNoise2D(owp * 0.011 + vec2(5.1, 13.7)) - 0.5) * 2.0;
+          float bumpB = (outerNoise2D(owpR * 0.032 + vec2(21.4, 8.9)) - 0.5) * 2.0 * hiFreqKeep;
+          float macroShade = 0.92 + 0.08 * bumpA + 0.04 * bumpB;
           vec3 baseCol = texSample.rgb * macroShade;
           float canopyBump = smoothstep(-0.25, 0.72, bumpA * 0.72 + bumpB * 0.28);
           baseCol *= mix(1.0, 0.80 + canopyBump * 0.24, forestMask * 0.58);

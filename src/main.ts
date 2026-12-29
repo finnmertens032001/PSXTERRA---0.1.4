@@ -145,6 +145,7 @@ import {
   getChopDamageForItem,
   raycastChoppableTarget,
   type ChoppableLogCollider,
+  type ChoppableSaplingCollider,
   type ChoppableStoneCollider,
   type ChoppableStumpCollider,
   type ChopTargetHit,
@@ -374,6 +375,7 @@ const _chopTreesScratch: TorchTreeCollider[] = [];
 const _chopLogsScratch: ChoppableLogCollider[] = [];
 const _chopStumpsScratch: ChoppableStumpCollider[] = [];
 const _chopStonesScratch: ChoppableStoneCollider[] = [];
+const _chopSaplingsScratch: ChoppableSaplingCollider[] = [];
 const _physicsTrunksScratch: TrunkCollider[] = [];
 const _physicsTreesScratch: PhysicsCylinderObstacle[] = [];
 const _physicsTreesPool: PhysicsCylinderObstacle[] = [];
@@ -548,7 +550,8 @@ function captureSnapshot(): SaveSnapshot {
     removedWoodCount:
       world.getRemovedLogKeys().length +
       world.getRemovedStumpKeys().length +
-      world.getRemovedStoneKeys().length,
+      world.getRemovedStoneKeys().length +
+      world.getRemovedSaplingKeys().length,
     torchCount: hotbar.state.getTorchCount(),
     hotbarSig: hotbarSignature(),
     placedTorchSig: placedTorchSignature(),
@@ -571,7 +574,8 @@ function isGameDirty(): boolean {
   if (
     world.getRemovedLogKeys().length +
       world.getRemovedStumpKeys().length +
-      world.getRemovedStoneKeys().length !==
+      world.getRemovedStoneKeys().length +
+      world.getRemovedSaplingKeys().length !==
     savedSnapshot.removedWoodCount
   ) return true;
   if (hotbar.state.getTorchCount() !== savedSnapshot.torchCount) return true;
@@ -768,6 +772,7 @@ async function saveCurrentGame(
   currentMapData.removedLogKeys = world.getRemovedLogKeys();
   currentMapData.removedStumpKeys = world.getRemovedStumpKeys();
   currentMapData.removedStoneKeys = world.getRemovedStoneKeys();
+  currentMapData.removedSaplingKeys = world.getRemovedSaplingKeys();
   currentMapData.placedTorches = placedTorches.getRecords();
   currentMapData.placedCampfires = placedCampfires.getRecords();
   currentMapData.placedLogStools = placedLogStools.getRecords();
@@ -1414,6 +1419,9 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   sharedUniforms.uTropicalParadise.value = tpActive;
   sharedUniforms.uTropicalVolcanic.value =
     tpActive > 0.01 ? lookupTropicalVolcanicFactor(data.params.lat, data.params.lon) : 0;
+  const loadClimateKind = dominantClimateKind(estimateClimateWeights(data.params.lat, data.params.lon, 0.25));
+  world.weather.seedRng();
+  world.weather.resetAutoCycle(loadClimateKind);
   world.vegetation.setSnowConfig(snowCfg.enabled, snowCfg.baseSnowLineM);
   const eco = data.ecology;
   const hasEcoMask = !!(eco && eco.warpedBiomeMask.length === eco.size * eco.size);
@@ -1545,10 +1553,44 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   const mapParadiseCw = lookupClimateWeights(data.params.lat, data.params.lon);
   const isParadiseMap =
     mapParadiseCw.tropicalParadise > 0.25 && !isDryTropicalCoastBlocked(mapParadiseCw);
+  const isForestPointForGlade = (x: number, z: number): boolean => {
+    const h = sampler.heightAt(x, z);
+    if (h === null || !Number.isFinite(h) || h >= treeLineM * 0.90) return false;
+    if (heightfieldWorld.getWaterSignedDistance(x, z) <= 14) return false;
+    if (computeTerrainSlopeDeg(x, z) >= 34) return false;
+    const eco = data.ecology;
+    if (eco && eco.warpedBiomeMask.length === eco.size * eco.size) {
+      const ex = clamp(Math.round(((x + data.halfM) / data.sizeM) * (eco.size - 1)), 0, eco.size - 1);
+      const ez = clamp(Math.round(((z + data.halfM) / data.sizeM) * (eco.size - 1)), 0, eco.size - 1);
+      return eco.warpedBiomeMask[ez * eco.size + ex] === BIOME_FOREST;
+    }
+    const gx = clamp(Math.round(((x + data.halfM) / data.sizeM) * (data.gridSize - 1)), 0, data.gridSize - 1);
+    const gz = clamp(Math.round(((z + data.halfM) / data.sizeM) * (data.gridSize - 1)), 0, data.gridSize - 1);
+    return data.biomeMask[gz * data.gridSize + gx] === BIOME_FOREST;
+  };
+  const isGladeSurrounded = (g: { cx: number; cz: number; radiusM: number; aspect: number; angle: number }): boolean => {
+    const ca = Math.cos(g.angle);
+    const sa = Math.sin(g.angle);
+    const rxBase = g.radiusM * Math.max(1, g.aspect);
+    const rzBase = g.radiusM;
+    let innerHits = 0;
+    let outerHits = 0;
+    for (let k = 0; k < 8; k++) {
+      const theta = (k * Math.PI) / 4;
+      const lx = Math.cos(theta) * rxBase;
+      const lz = Math.sin(theta) * rzBase;
+      const rx = lx * ca - lz * sa;
+      const rz = lx * sa + lz * ca;
+      if (isForestPointForGlade(g.cx + rx * 1.22, g.cz + rz * 1.22)) innerHits++;
+      if (isForestPointForGlade(g.cx + rx * 1.55, g.cz + rz * 1.55)) outerHits++;
+    }
+    return innerHits >= 6 && outerHits >= 6;
+  };
+
   if (isParadiseMap) {
     syncGladeUniforms([]);
   } else if (data.sunnyGlades !== undefined) {
-    syncGladeUniforms(data.sunnyGlades);
+    syncGladeUniforms(data.sunnyGlades.filter(isGladeSurrounded));
   } else {
     const organicGlades = findSunnyGladeSites({
       halfM: data.halfM,
@@ -1574,6 +1616,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
           }).coverage > 0.04
         );
       },
+      isForest: isForestPointForGlade,
       isForestOrGrass: (x, z) => {
         const gx = clamp(Math.round(((x + data.halfM) / data.sizeM) * (data.gridSize - 1)), 0, data.gridSize - 1);
         const gz = clamp(Math.round(((z + data.halfM) / data.sizeM) * (data.gridSize - 1)), 0, data.gridSize - 1);
@@ -1643,9 +1686,10 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   placedTorches.setLightBudgetForLoad(resolvePlacedTorchLightCount(userOptions.graphics.placedTorchLights));
   _aimQuery.mapHalfM = data.halfM;
 
-  // Restore saved removed fallen logs / stumps / ground stones
+  // Restore saved removed fallen logs / stumps / ground stones / saplings
   world.setRemovedWoodKeys(data.removedLogKeys ?? [], data.removedStumpKeys ?? []);
   world.setRemovedStoneKeys(data.removedStoneKeys ?? []);
+  world.setRemovedSaplingKeys(data.removedSaplingKeys ?? []);
 
   // Restore saved torches & full 1..9 hotbar slots (backward-safe defaults: [] and 16 torches)
   const loadedCount =
@@ -1928,6 +1972,70 @@ function performChopHit(): void {
       hit.originZ,
       1,
       'stone',
+    );
+    lastChopTarget = null;
+    return;
+  }
+
+  // Small saplings/little trees break easily in 1-2 hits and drop only sticks (max 4-5)
+  if (hit.kind === 'sapling') {
+    const damage = getChopDamageForItem(held, hit.kind);
+    const res = chopTracker.applyHit(hit, elapsed, damage);
+    chopPunchTimer = held === 'stone_axe' ? 0.08 : 0.10;
+    heldItem.triggerSwing(held === 'stone_axe' ? 0.21 : 0.25);
+    audio.playWoodChop();
+    woodChopping.spawnHitSplinters(
+      hit.x,
+      hit.y,
+      hit.z,
+      hit.nx,
+      hit.ny,
+      hit.nz,
+      res.broken ? 5 : 3,
+      'wood',
+      'wood_oak',
+    );
+    woodChopping.spawnHitSplinters(
+      hit.x,
+      hit.y + 0.12,
+      hit.z,
+      hit.nx,
+      hit.ny,
+      hit.nz,
+      res.broken ? 6 : 3,
+      'leaf',
+      'wood_oak',
+    );
+
+    if (!res.broken) {
+      chopBar.show(
+        {
+          label: res.label,
+          hp: res.hp,
+          maxHp: res.maxHp,
+          remainingRatio: res.remainingRatio,
+        },
+        true,
+      );
+      return;
+    }
+
+    chopBar.hide();
+    audio.playWoodBreak();
+    if (hit.treeId !== undefined) {
+      removeWorldTreeById(hit.treeId);
+    } else {
+      world.removeSaplingByKey(hit.key);
+    }
+    woodChopping.spawnWoodDropsBurst(
+      hit.originX - 0.18,
+      hit.originY + 0.45,
+      hit.originZ - 0.18,
+      hit.originX + 0.18,
+      hit.originY + 0.45,
+      hit.originZ + 0.18,
+      res.dropCount,
+      'stick',
     );
     lastChopTarget = null;
     return;
@@ -2673,10 +2781,11 @@ function renderWorldFrame(dtSim: number): void {
       torchHintEl.classList.toggle('hidden', lastAimEval.aimedTorchId === null);
     }
 
-    // Choppable target raycast (standing trees, stumps, and ground stones; fallen logs handled above)
+    // Choppable target raycast (standing trees, saplings, stumps, and ground stones; fallen logs handled above)
     world.collectNearbyChoppableTrees(_playerVec.x, _playerVec.z, 6.0, _chopTreesScratch);
     world.collectNearbyChoppableStumps(_playerVec.x, _playerVec.z, 5.5, _chopStumpsScratch);
     world.collectNearbyChoppableStones(_playerVec.x, _playerVec.z, 5.5, _chopStonesScratch);
+    world.collectNearbyChoppableSaplings(_playerVec.x, _playerVec.z, 5.5, _chopSaplingsScratch);
     lastChopTarget = raycastChoppableTarget(
       _playerVec.x, _playerVec.y, _playerVec.z,
       _aimDir.x, _aimDir.y, _aimDir.z,
@@ -2685,6 +2794,7 @@ function renderWorldFrame(dtSim: number): void {
       _chopStumpsScratch,
       CHOP_REACH_M,
       _chopStonesScratch,
+      _chopSaplingsScratch,
     );
     chopBar.setReticleHighlight(
       lastCampfireAim.aimedCampfireId ||

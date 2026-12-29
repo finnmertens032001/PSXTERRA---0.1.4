@@ -47,6 +47,8 @@ import {
   computeFallDirectionXZ,
   computeLogDropCount,
   computeLogMaxHp,
+  computeSaplingDropCount,
+  computeSaplingMaxHp,
   computeStumpDropCount,
   computeStumpMaxHp,
   computeTreeDropCount,
@@ -56,6 +58,7 @@ import {
   getChopCooldownForItem,
   getChopDamageForItem,
   makeLogKey,
+  makeSaplingKey,
   makeStoneKey,
   makeStumpKey,
   makeTreeKey,
@@ -86,8 +89,25 @@ describe('Wood chopping scaling & physics math', () => {
   it('scales fallen log and stump drops and durability sensibly', () => {
     expect(computeLogDropCount(1.2, 0.14)).toBeLessThan(computeLogDropCount(4.5, 0.36));
     expect(computeLogMaxHp(1.2, 0.14)).toBeLessThan(computeLogMaxHp(4.5, 0.36));
-    expect(computeStumpDropCount(0.4, 0.2)).toBeLessThanOrEqual(computeStumpDropCount(1.2, 0.55));
+    expect(computeStumpDropCount(0.4, 0.2)).toBe(1);
+    expect(computeStumpDropCount(1.2, 0.55)).toBe(1);
+    expect(computeStumpDropCount(2.0, 0.9)).toBe(1);
     expect(computeStumpMaxHp(0.4, 0.2)).toBeLessThanOrEqual(computeStumpMaxHp(1.2, 0.55));
+  });
+
+  it('makes saplings easy to break in 1-2 hits and caps drops at 5 sticks max', () => {
+    expect(computeSaplingMaxHp(1.4)).toBe(1);
+    expect(computeSaplingMaxHp(2.6)).toBe(1);
+    expect(computeSaplingMaxHp(3.2)).toBe(2);
+    expect(computeSaplingMaxHp(6.0)).toBe(2);
+
+    for (const h of [1.2, 1.9, 2.5, 3.2, 4.0, 5.5, 8.0]) {
+      for (const k of ['sapling:0_0', 'sapling:12_34', 'sapling:-55_91', 'tree:42']) {
+        const drops = computeSaplingDropCount(h, k);
+        expect(drops).toBeGreaterThanOrEqual(1);
+        expect(drops).toBeLessThanOrEqual(5);
+      }
+    }
   });
 
   it('evaluates smooth accelerating falling curve with tiny heavy settle bounce', () => {
@@ -150,6 +170,36 @@ describe('Choppable target raycasting', () => {
     expect(stoneRes.broken).toBe(true);
     expect(stoneRes.dropCount).toBe(1);
     expect(tracker.getActiveProgress(2.0)).toBeNull();
+
+    // Procedural sapling within reach -> breaks in 1-2 hits with 1..5 sticks
+    const saplings = [
+      { key: makeSaplingKey(0, -1.9), x: 0, baseY: 0, z: -1.9, radiusM: 0.18, heightM: 3.1 },
+    ];
+    const saplingHit = raycastChoppableTarget(0, 1.5, 0, 0, 0, -1, [], [], [], CHOP_REACH_M, [], saplings);
+    expect(saplingHit?.kind).toBe('sapling');
+    expect(saplingHit?.key).toBe(makeSaplingKey(0, -1.9));
+    const saplingRes1 = tracker.applyHit(saplingHit!, 4.0);
+    expect(saplingRes1.maxHp).toBe(2);
+    expect(saplingRes1.broken).toBe(false);
+    const saplingRes2 = tracker.applyHit(saplingHit!, 5.0);
+    expect(saplingRes2.broken).toBe(true);
+    expect(saplingRes2.dropCount).toBeGreaterThanOrEqual(1);
+    expect(saplingRes2.dropCount).toBeLessThanOrEqual(5);
+
+    // Baked sapling tree tagged with isSapling -> also resolves as kind: 'sapling'
+    const bakedSaplingHit = raycastChoppableTarget(
+      0, 1.5, 0, 0, 0, -1,
+      [{ id: 303, x: 0, baseY: 0, z: -2.1, heightM: 2.3, radiusM: 0.12, isSapling: true }],
+      [],
+      [],
+      CHOP_REACH_M,
+    );
+    expect(bakedSaplingHit?.kind).toBe('sapling');
+    expect(bakedSaplingHit?.treeId).toBe(303);
+    const bakedSaplingRes = tracker.applyHit(bakedSaplingHit!, 7.0);
+    expect(bakedSaplingRes.maxHp).toBe(1);
+    expect(bakedSaplingRes.broken).toBe(true);
+    expect(bakedSaplingRes.dropCount).toBeLessThanOrEqual(5);
   });
 });
 

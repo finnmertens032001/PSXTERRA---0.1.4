@@ -42,7 +42,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v33-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
+    `psx-biome-terrain-v34-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -217,6 +217,26 @@ export function createBiomeTerrainMaterial(
           return fract((p3.xx + p3.yz) * p3.zy);
         }
 
+        // Smooth, non-repeating, checkerboard-free 2D value noise (zero sin*cos grid artifacts)
+        float valueNoise2D(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = p - i;
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash22Floor(i).x;
+          float b = hash22Floor(i + vec2(1.0, 0.0)).x;
+          float c = hash22Floor(i + vec2(0.0, 1.0)).x;
+          float d = hash22Floor(i + vec2(1.0, 1.0)).x;
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        // 2-octave rotated fBM for natural organic terrain patches with zero grid periodicity
+        float fbm2Terrain(vec2 p) {
+          float v = valueNoise2D(p) * 0.64;
+          vec2 p2 = vec2(p.x * 1.63 - p.y * 1.19, p.x * 1.19 + p.y * 1.63) + vec2(17.3, 31.7);
+          v += valueNoise2D(p2) * 0.36;
+          return v;
+        }
+
         // Lush retro PS1 meadow grass matching reference sheets:
         // - Sweeping diagonal wind waves of deep emerald troughs & sunlit lime-green crests
         // - Subtle slow breeze motion via uUnderwaterTime (shared elapsed clock)
@@ -227,12 +247,15 @@ export function createBiomeTerrainMaterial(
           vec3 gB = sampleMainGround(vec2(0.5, 0.5), rotWp * 0.056 + vec2(0.31, 0.57));
           vec3 baseG = mix(gA, gB, 0.38);
 
-          // Organic multi-directional rolling meadow swells & domain-warped wind gusts (no parallel diagonal bars)
-          float wx = wp.x + sin(wp.y * 0.041) * 8.2 + cos(wp.x * 0.029) * 5.1;
-          float wz = wp.y + cos(wp.x * 0.037) * 8.5 - sin(wp.y * 0.031) * 4.8;
-          float nMacro = sin(wx * 0.034 + cos(wz * 0.029)) * cos(wz * 0.031 - sin(wx * 0.025)) * 0.5 + 0.5;
-          float nPatch = sin(rotWp.x * 0.072 - cos(rotWp.y * 0.068)) * 0.5 + 0.5;
-          float nFine = sin(wx * 0.23 + cos(wz * 0.27) * 1.4) * cos(wz * 0.25 - sin(wx * 0.21) * 1.3) * 0.5 + 0.5;
+          // Organic isotropic multi-scale rolling meadow swells (zero sin*cos checkerboard grid)
+          vec2 mWarp = vec2(
+            valueNoise2D(wp * 0.011 + vec2(3.7, 9.1)) - 0.5,
+            valueNoise2D(rotWp * 0.013 + vec2(14.3, 2.9)) - 0.5
+          ) * 28.0;
+          vec2 mPos = wp + mWarp;
+          float nMacro = fbm2Terrain(mPos * 0.014 + vec2(5.2, 11.4));
+          float nPatch = fbm2Terrain(rotWp * 0.032 + vec2(23.1, 7.8));
+          float nFine = fbm2Terrain(mPos * 0.115 + vec2(41.6, 19.3));
 
           vec2 gustWarp = vec2(
             sin(wp.y * 0.055 + cos(wp.x * 0.042) * 1.6) * 4.2,
@@ -319,12 +342,14 @@ export function createBiomeTerrainMaterial(
           vec3 soilTex = sampleMainGround(vec2(0.5, 0.0), rotWp * 0.118 + vec2(0.19, 0.73));
           vec3 mossTex = sampleMainGround(vec2(0.5, 0.5), uvA * 0.88 + vec2(0.51, 0.23)) * vec3(0.74, 0.98, 0.68);
 
-          // Domain-warped irregular patch fields (no square grid)
-          float wx = wp.x + sin(wp.y * 0.067) * 5.2 + cos(wp.x * 0.043) * 3.1;
-          float wz = wp.y + cos(wp.x * 0.061) * 5.4 - sin(wp.y * 0.049) * 2.8;
-          float patchA = sin(wx * 0.095 + cos(wz * 0.081)) * cos(wz * 0.089 - sin(wx * 0.073)) * 0.5 + 0.5;
-          float patchB = sin(rotWp.x * 0.145 - cos(rotWp.y * 0.131)) * 0.5 + 0.5;
-          float fineMix = sin(wp.x * 0.31 + wp.y * 0.27) * 0.5 + 0.5;
+          // Organic isotropic woodland floor patches (zero sin*cos checkerboard grid)
+          vec2 fWarp = vec2(
+            valueNoise2D(wp * 0.024 + vec2(8.3, 1.9)) - 0.5,
+            valueNoise2D(rotWp * 0.027 + vec2(19.7, 6.4)) - 0.5
+          ) * 14.0;
+          float patchA = fbm2Terrain((wp + fWarp) * 0.038 + vec2(12.4, 3.7));
+          float patchB = fbm2Terrain(rotWp * 0.068 + vec2(27.5, 14.2));
+          float fineMix = valueNoise2D(rotWp * 0.19 + vec2(4.1, 22.8));
 
           float dithFade = 1.0 - smoothstep(65.0, 135.0, camDist);
           float bOff = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.22 * dithFade;
@@ -374,8 +399,8 @@ export function createBiomeTerrainMaterial(
             float slope = 1.0 - clamp(wNorm.y, 0.0, 1.0);
             float gentleSlope = smoothstep(0.28, 0.05, slope);
             if (gentleSlope > 0.01) {
-              float n1 = sin(vBiomeWorldPos.x * 0.028 + cos(vBiomeWorldPos.z * 0.023)) * cos(vBiomeWorldPos.z * 0.031) * 0.5 + 0.5;
-              float pocket = smoothstep(0.22, 0.62, n1);
+              float n1 = fbm2Terrain(vBiomeWorldPos.xz * 0.018 + vec2(9.2, 16.5));
+              float pocket = smoothstep(0.28, 0.66, n1);
               vec3 greenPocket = sampleMeadowGrassLayered(vBiomeWorldPos.xz, tileUv, camDist) * 0.96;
               rockC = mix(rockC, greenPocket, pocket * gentleSlope * 0.78);
             }
@@ -385,8 +410,8 @@ export function createBiomeTerrainMaterial(
             // Keep sparse soil accents muted earthy green-brown rather than sandy tan
             vec3 sCol = sampleMainGround(vec2(0.5, 0.0), tileUv) * vec3(0.82, 0.86, 0.72);
             vec3 gCol = sampleMeadowGrassLayered(vBiomeWorldPos.xz, tileUv, camDist);
-            float nMix = sin(vBiomeWorldPos.x * 0.055 + vBiomeWorldPos.z * 0.047) * 0.5 + 0.5;
-            return mix(gCol, sCol, smoothstep(0.55, 0.90, nMix) * 0.52);
+            float nMix = fbm2Terrain(vBiomeWorldPos.xz * 0.028 + vec2(31.4, 7.2));
+            return mix(gCol, sCol, smoothstep(0.55, 0.86, nMix) * 0.52);
           }
           if (b == 5) return sampleExtraGround(vec2(0.0, 0.5), tileUv * 1.15);
           return sampleMeadowGrassLayered(vBiomeWorldPos.xz, tileUv, camDist);
@@ -400,9 +425,9 @@ export function createBiomeTerrainMaterial(
             vec3 gA = sampleExtraGround(vec2(0.5, 0.5), tileUv * 1.45);
             vec3 gB = sampleExtraGround(vec2(0.5, 0.5), rotUv * 1.72);
             vec3 rSlab = sampleMainGround(vec2(0.0, 0.0), tileUv * 0.82);
-            float patchMix = sin(wp.x * 0.055 + cos(wp.y * 0.049)) * 0.5 + 0.5;
+            float patchMix = fbm2Terrain(wp * 0.030 + vec2(6.4, 18.1));
             vec3 pebble = mix(gA, gB, 0.46);
-            pebble = mix(pebble, rSlab, smoothstep(0.58, 0.90, patchMix) * 0.34);
+            pebble = mix(pebble, rSlab, smoothstep(0.58, 0.86, patchMix) * 0.34);
             return pebble * vec3(1.14, 1.13, 1.09);
           }
           if (k == 2) return sampleExtraGround(vec2(0.0, 0.5), tileUv * 1.15);    // sand (slow flat water)
@@ -412,9 +437,9 @@ export function createBiomeTerrainMaterial(
             vec3 rA = sampleMainGround(vec2(0.0, 0.0), tileUv * 0.92);
             vec3 rB = sampleMainGround(vec2(0.0, 0.0), rotUv * 0.85);
             vec3 gF = sampleExtraGround(vec2(0.5, 0.5), tileUv * 1.55);
-            float slabMix = sin(wp.x * 0.041 - cos(wp.y * 0.037)) * 0.5 + 0.5;
-            float pebblePocket = smoothstep(0.62, 0.92, sin(wp.x * 0.079 + wp.y * 0.063) * 0.5 + 0.5);
-            vec3 shelf = mix(rA, rB, smoothstep(0.28, 0.72, slabMix) * 0.55);
+            float slabMix = fbm2Terrain(wp * 0.024 + vec2(21.3, 4.9));
+            float pebblePocket = smoothstep(0.60, 0.88, valueNoise2D(wp * 0.055 + vec2(11.7, 29.2)));
+            vec3 shelf = mix(rA, rB, smoothstep(0.32, 0.72, slabMix) * 0.55);
             shelf = mix(shelf, gF, pebblePocket * 0.32);
             return shelf * vec3(1.22, 1.20, 1.14);
           }
@@ -428,9 +453,9 @@ export function createBiomeTerrainMaterial(
             vec3 sA = sampleExtraGround(vec2(0.0, 0.5), tileUv * 1.05);
             vec3 sB = sampleExtraGround(vec2(0.0, 0.5), rotUv * 1.35);
             vec3 mA = sampleExtraGround(vec2(0.0, 0.0), tileUv * 0.92);
-            float patchM = sin(wp.x * 0.036 + cos(wp.y * 0.031)) * 0.5 + 0.5;
+            float patchM = fbm2Terrain(wp * 0.022 + vec2(35.1, 12.6));
             vec3 sandBase = mix(sA, sB, 0.42);
-            return mix(sandBase, mA, smoothstep(0.42, 0.82, patchM) * 0.44);
+            return mix(sandBase, mA, smoothstep(0.42, 0.78, patchM) * 0.44);
           }
           return sampleExtraGround(vec2(0.0, 0.5), tileUv);
         }`,
@@ -973,8 +998,8 @@ export function createBiomeTerrainMaterial(
             cliffCol = mix(cZ, cX, blendX);
           }
           // Cool grey stone variation (slate to limestone grey) + mossy green ledge pockets on moderate slopes
-          float cVar = sin(vBiomeWorldPos.x * 0.021 + vBiomeWorldPos.z * 0.019 + vBiomeWorldPos.y * 0.035) * 0.5 + 0.5;
-          float cCrack = sin(vBiomeWorldPos.x * 0.093 - vBiomeWorldPos.z * 0.081 + vBiomeWorldPos.y * 0.048) * 0.5 + 0.5;
+          float cVar = fbm2Terrain(vBiomeWorldPos.xz * 0.015 + vec2(elevM * 0.018, elevM * 0.011));
+          float cCrack = fbm2Terrain(rotSurf * 0.052 + vec2(elevM * 0.031, -elevM * 0.023));
           cliffCol *= mix(vec3(0.86, 0.90, 0.94), vec3(0.98, 1.00, 1.02), cVar);
           cliffCol *= mix(0.78, 1.06, cCrack);
           float ledgeGrass = smoothstep(0.45, 0.20, slope) * smoothstep(0.42, 0.78, cVar * 0.6 + cCrack * 0.4) * smoothstep(0.25, 0.85, max(0.0, hfNorm.y));
@@ -1068,7 +1093,7 @@ export function createBiomeTerrainMaterial(
         float tlAmp = min(115.0, max(24.0, tlBase * 0.085));
         float tlWarpX = vBiomeWorldPos.x + sin(vBiomeWorldPos.z * 0.0012 + 0.7) * 120.0;
         float tlWarpZ = vBiomeWorldPos.z + cos(vBiomeWorldPos.x * 0.0013 - 0.5) * 120.0;
-        float tlWave = (sin(tlWarpX * 0.0029 + cos(tlWarpZ * 0.0024)) * cos(tlWarpZ * 0.0031 - sin(tlWarpX * 0.0021)) * 0.5 + 0.5) * 2.0 - 1.0;
+        float tlWave = fbm2Terrain(vec2(tlWarpX, tlWarpZ) * 0.0018 + vec2(3.1, 7.7)) * 2.0 - 1.0;
         float localTl = max(80.0, tlBase + tlWave * tlAmp);
         float localAltR = elevM / localTl;
 
@@ -1080,11 +1105,16 @@ export function createBiomeTerrainMaterial(
           if (zoneW > 0.005) {
             float ridgeCurv = ridgeCurvShared;
 
-            // Multi-scale organic noise (zero extra texture samplers)
-            float nMacro = sin(vBiomeWorldPos.x * 0.013 + cos(vBiomeWorldPos.z * 0.011)) * cos(vBiomeWorldPos.z * 0.015 - 0.6) * 0.5 + 0.5;
-            float nPatch = sin(vBiomeWorldPos.x * 0.031 - cos(vBiomeWorldPos.z * 0.029)) * cos(vBiomeWorldPos.z * 0.034 + 1.1) * 0.5 + 0.5;
-            float nFine = sin(vBiomeWorldPos.x * 0.11 + vBiomeWorldPos.z * 0.095) * cos(vBiomeWorldPos.z * 0.13 - vBiomeWorldPos.x * 0.07) * 0.5 + 0.5;
-            float nStreak = sin((vBiomeWorldPos.x * 0.048 + vBiomeWorldPos.z * 0.044) + elevM * 0.14) * 0.5 + 0.5;
+            // Isotropic multi-scale organic value-noise fBM (eliminates sin*cos checkerboard grid on mountains)
+            vec2 alpWarp = vec2(
+              valueNoise2D(wp * 0.0065 + vec2(5.4, 13.8)) - 0.5,
+              valueNoise2D(rotSurf * 0.0072 + vec2(19.1, 4.2)) - 0.5
+            ) * 34.0;
+            vec2 alpPos = wp + alpWarp;
+            float nMacro = fbm2Terrain(alpPos * 0.0085 + vec2(2.3, 9.7));
+            float nPatch = fbm2Terrain(rotSurf * 0.022 + vec2(15.6, 28.4));
+            float nFine = fbm2Terrain(alpPos * 0.068 + vec2(37.2, 11.9));
+            float nStreak = fbm2Terrain(vec2(alpPos.x * 0.028 + elevM * 0.045, alpPos.y * 0.024 - elevM * 0.032) + vec2(7.5, 21.3));
             float detailVar = 0.84 + grimeFine.r * 0.30;
 
             // Fresh muted PS1 alpine grass in 4 natural shades (bright, olive, deep green, sparse yellow-green)
@@ -1143,8 +1173,8 @@ export function createBiomeTerrainMaterial(
           vec2 swPos = vBiomeWorldPos.xz;
           float swX = swPos.x + sin(swPos.y * 0.0016 + sSeed) * 130.0;
           float swZ = swPos.y + cos(swPos.x * 0.0016 - sSeed * 0.7) * 130.0;
-          float sMacro = sin(swX * 0.0028 + cos(swZ * 0.0025 + sSeed)) * cos(swZ * 0.0030 - sin(swX * 0.0021)) * 0.5 + 0.5;
-          float sDetail = sin(swPos.x * 0.011 + cos(swPos.y * 0.009) - sSeed * 1.3) * cos(swPos.y * 0.010 - sin(swPos.x * 0.008) + sSeed * 0.9) * 0.5 + 0.5;
+          float sMacro = fbm2Terrain(vec2(swX, swZ) * 0.0018 + vec2(sSeed * 4.1, -sSeed * 2.7));
+          float sDetail = fbm2Terrain(swPos * 0.0065 + vec2(-sSeed * 3.3, sSeed * 5.2));
           float snowWave = ((sMacro - 0.5) * 1.7 + (sDetail - 0.5) * 0.7) * 95.0;
           float northFacing = clamp(-hfNorm.z, -1.0, 1.0);
           float localSnowLine = uSnowLineM + snowWave - northFacing * 78.0 + ridgeCurvShared * 68.0;
@@ -1153,8 +1183,8 @@ export function createBiomeTerrainMaterial(
           if (heightAbove > -45.0) {
             float rawT = clamp(heightAbove / 300.0, 0.0, 1.35);
             float snowFineFade = 1.0 - smoothstep(140.0, 280.0, camDist);
-            float patchN = sin(swPos.x * 0.017 + cos(swPos.y * 0.019 + sSeed)) * cos(swPos.y * 0.016 - sSeed) * 0.5 + 0.5;
-            float fineN = sin(swPos.x * 0.052 + swPos.y * 0.047 + sSeed) * cos(swPos.y * 0.055 - swPos.x * 0.043) * 0.5 + 0.5;
+            float patchN = fbm2Terrain(swPos * 0.011 + vec2(sSeed * 6.7, 13.4));
+            float fineN = fbm2Terrain(rotSurf * 0.036 + vec2(27.9, sSeed * 4.3));
             float edgeBreak = (patchN - 0.5) * 0.36 + (fineN - 0.5) * 0.16 * snowFineFade;
 
             float slopeDeg = degrees(acos(clamp(hfNorm.y, 0.0, 1.0)));
@@ -1255,7 +1285,7 @@ export function createBiomeTerrainMaterial(
             gRim = max(gRim, rimA * rimB);
           }
           if (gClear > 0.01 || gRim > 0.01) {
-            float mPatch = sin(vBiomeWorldPos.x * 0.075 + cos(vBiomeWorldPos.z * 0.068)) * cos(vBiomeWorldPos.z * 0.071) * 0.5 + 0.5;
+            float mPatch = fbm2Terrain(vBiomeWorldPos.xz * 0.036 + vec2(18.2, 6.9));
             vec3 brightEmerald = vec3(0.24, 0.31, 0.14);
             vec3 sunlitChartreuse = vec3(0.32, 0.36, 0.17);
             vec3 gladeGrass = mix(brightEmerald, sunlitChartreuse, mPatch) * (0.86 + grimeFine.g * 0.28);

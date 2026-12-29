@@ -231,6 +231,15 @@ function buildPreview(
       }).coverage > 0.04
     );
   };
+  const isPreviewTreeForest = (x: number, z: number): boolean => {
+    const gx = clamp(Math.round(((x + halfM) / area.sizeM) * (PREVIEW_GRID_SIZE - 1)), 0, PREVIEW_GRID_SIZE - 1);
+    const gz = clamp(Math.round(((z + halfM) / area.sizeM) * (PREVIEW_GRID_SIZE - 1)), 0, PREVIEW_GRID_SIZE - 1);
+    if (area.previewBiomeMask[gz * PREVIEW_GRID_SIZE + gx] !== BIOME_FOREST) return false;
+    const h = sampleHeightfieldWorld(res.heights, PREVIEW_GRID_SIZE, area.sizeM, x, z);
+    if (h === null || h >= treeLineM * 0.90) return false;
+    if (sampleWaterSdfWorld(res.waterSdf, PREVIEW_GRID_SIZE, area.sizeM, x, z) <= 14) return false;
+    return getPreviewSlopeDeg(x, z) < 34;
+  };
   const sunnyGlades = findSunnyGladeSites({
     halfM,
     seedLat: area.params.lat,
@@ -240,6 +249,7 @@ function buildPreview(
     getWaterDistM: (x, z) => sampleWaterSdfWorld(res.waterSdf, PREVIEW_GRID_SIZE, area.sizeM, x, z),
     getSlopeDeg: getPreviewSlopeDeg,
     isSnowy: isPreviewSnowy,
+    isForest: isPreviewTreeForest,
     isForestOrGrass: (x, z) => {
       const gx = clamp(Math.round(((x + halfM) / area.sizeM) * (PREVIEW_GRID_SIZE - 1)), 0, PREVIEW_GRID_SIZE - 1);
       const gz = clamp(Math.round(((z + halfM) / area.sizeM) * (PREVIEW_GRID_SIZE - 1)), 0, PREVIEW_GRID_SIZE - 1);
@@ -257,11 +267,7 @@ function buildPreview(
     getHeight: (x, z) => sampleHeightfieldWorld(res.heights, PREVIEW_GRID_SIZE, area.sizeM, x, z),
     getWaterDistM: (x, z) => sampleWaterSdfWorld(res.waterSdf, PREVIEW_GRID_SIZE, area.sizeM, x, z),
     getSlopeDeg: getPreviewSlopeDeg,
-    isMountainForest: (x, z) => {
-      const gx = clamp(Math.round(((x + halfM) / area.sizeM) * (PREVIEW_GRID_SIZE - 1)), 0, PREVIEW_GRID_SIZE - 1);
-      const gz = clamp(Math.round(((z + halfM) / area.sizeM) * (PREVIEW_GRID_SIZE - 1)), 0, PREVIEW_GRID_SIZE - 1);
-      return area.previewBiomeMask[gz * PREVIEW_GRID_SIZE + gx] === BIOME_FOREST;
-    },
+    isMountainForest: isPreviewTreeForest,
     existingGlades: sunnyGlades,
   });
 
@@ -588,6 +594,15 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
           }).coverage > 0.04
         );
       };
+      const isFullTreeForest = (x: number, z: number): boolean => {
+        const gx = Math.max(0, Math.min(area.gridSize - 1, Math.round(((x + area.halfM) / area.sizeM) * (area.gridSize - 1))));
+        const gz = Math.max(0, Math.min(area.gridSize - 1, Math.round(((z + area.halfM) / area.sizeM) * (area.gridSize - 1))));
+        if (area.biomeMask[gz * area.gridSize + gx] !== BIOME_FOREST) return false;
+        const h = sampleHeightfieldWorld(fullRes.heights, area.gridSize, area.sizeM, x, z);
+        if (h === null || h >= treeLineM * 0.90) return false;
+        if (getWaterDistM(x, z) <= 14) return false;
+        return getSlopeDeg(x, z) < 34;
+      };
       const sunnyGlades = findSunnyGladeSites({
         halfM: area.halfM,
         seedLat: area.params.lat,
@@ -597,6 +612,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         getWaterDistM,
         getSlopeDeg,
         isSnowy: isSnowyFull,
+        isForest: isFullTreeForest,
         isForestOrGrass: (x, z) => {
           const gx = Math.max(0, Math.min(area.gridSize - 1, Math.round(((x + area.halfM) / area.sizeM) * (area.gridSize - 1))));
           const gz = Math.max(0, Math.min(area.gridSize - 1, Math.round(((z + area.halfM) / area.sizeM) * (area.gridSize - 1))));
@@ -615,11 +631,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         getHeight: (x, z) => sampleHeightfieldWorld(fullRes.heights, area.gridSize, area.sizeM, x, z),
         getWaterDistM,
         getSlopeDeg,
-        isMountainForest: (x, z) => {
-          const gx = Math.max(0, Math.min(area.gridSize - 1, Math.round(((x + area.halfM) / area.sizeM) * (area.gridSize - 1))));
-          const gz = Math.max(0, Math.min(area.gridSize - 1, Math.round(((z + area.halfM) / area.sizeM) * (area.gridSize - 1))));
-          return area.biomeMask[gz * area.gridSize + gx] === BIOME_FOREST;
-        },
+        isMountainForest: isFullTreeForest,
         existingGlades: sunnyGlades,
       });
 

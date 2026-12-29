@@ -7,6 +7,7 @@ import {
   computeGoldenHourFactor,
   findBiomeTeleportTarget,
   findGoldenHourHour,
+  findMountainConiferGladeSites,
   findSunnyGladeSites,
   sampleSunnyGladeBlend,
   type SunnyGladeSite,
@@ -180,6 +181,61 @@ describe('Sunny Glade placement & spatial blend', () => {
     const minD = Math.min(...samples);
     const maxD = Math.max(...samples);
     expect(maxD - minD).toBeGreaterThan(0.15);
+  });
+
+  it('rejects Sunny Glades and Mountain Conifer glades without full surrounding forest', () => {
+    const openSunny = findSunnyGladeSites({
+      halfM: 1200,
+      seedLat: 46.65,
+      seedLon: 11.98,
+      treeLineM: 1800,
+      getHeight: () => 500,
+      getWaterDistM: () => 250,
+      getSlopeDeg: () => 4,
+      isForest: () => false,
+      ensureOneFallback: true,
+    });
+    expect(openSunny).toHaveLength(0);
+
+    // Forest exists only in a tiny inner strip / half-plane, never surrounding a clearing's outer perimeter
+    const edgeOnlySunny = findSunnyGladeSites({
+      halfM: 1200,
+      seedLat: 46.65,
+      seedLon: 11.98,
+      treeLineM: 1800,
+      getHeight: () => 500,
+      getWaterDistM: () => 250,
+      getSlopeDeg: () => 4,
+      isForest: (x) => x > 0 && x < 70,
+      ensureOneFallback: true,
+    });
+    expect(edgeOnlySunny).toHaveLength(0);
+
+    // Mountain Conifer glades must reject sites where forest only covers the inner 48m or a single half-plane
+    const edgeOnlyMtn = findMountainConiferGladeSites({
+      halfM: 1600,
+      seedLat: 46.65,
+      seedLon: 11.98,
+      treeLineM: 1800,
+      getHeight: () => 1100,
+      getWaterDistM: () => 250,
+      getSlopeDeg: () => 5,
+      isMountainForest: (x, z) => Math.hypot(x, z) < 55 || (x > 0 && x < 80),
+    });
+    expect(edgeOnlyMtn).toHaveLength(0);
+
+    // Continuous forest should still yield valid glades
+    const validMtn = findMountainConiferGladeSites({
+      halfM: 1600,
+      seedLat: 46.65,
+      seedLon: 11.98,
+      treeLineM: 1800,
+      getHeight: () => 1100,
+      getWaterDistM: () => 250,
+      getSlopeDeg: () => 5,
+      isMountainForest: () => true,
+    });
+    expect(validMtn.length).toBeGreaterThanOrEqual(1);
   });
 });
 

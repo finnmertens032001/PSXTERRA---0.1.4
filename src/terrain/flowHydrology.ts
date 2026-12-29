@@ -1730,6 +1730,7 @@ export function buildRiversAndCarve(
       spacingM,
       sliders.lakeDepth ?? 1.0,
       lakeOverrides,
+      sliders.autoLakeDepthM ?? 0,
     );
   }
 

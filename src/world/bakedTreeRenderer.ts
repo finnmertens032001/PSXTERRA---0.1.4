@@ -439,7 +439,7 @@ function makeBakedTierMaterial(
     side: isTrunk ? THREE.FrontSide : THREE.DoubleSide,
   });
   mat.customProgramCacheKey = () =>
-    `psx-baked-tree-v14-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${trunkLockY.toFixed(2)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
+    `psx-baked-tree-v15-${tier}-${swayAmp.toFixed(2)}-${swayMaxH.toFixed(1)}-${trunkLockY.toFixed(2)}-${snowMap ? 'sn' : 'ns'}-${isDeciduous ? 'dec' : 'evg'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = u.uWindTime;
     shader.uniforms.uWindDir = u.uWindDir;
@@ -857,8 +857,9 @@ function makeBakedTierMaterial(
                   bool _candCoolLeaf = (_cRelSat > 0.28) && (_candTex.g > _candTex.r * 1.03 || _candTex.b > _candTex.r * 1.05 || (vQuadUv.y > 0.58 && _candTex.g > _candTex.r * 0.90 && _candTex.g > _candTex.b * 1.25));
                   bool _candWarmLeaf = ${isDeciduous ? '(_cRelSat > 0.50 && _candTex.r > 0.09 && _candTex.g > _candTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
                   bool _candIsLeaf = _candCoolLeaf || _candWarmLeaf;
+                  bool _isOuterRim = abs(vQuadUv.x - 0.5) > 0.28 || vQuadUv.y > 0.78;
                   bool _useShift = (baseTex.a >= 0.45)
-                    ? (_candTex.a < 0.45 || _candIsLeaf)
+                    ? ((_isOuterRim && _candTex.a < 0.45) || (_candTex.a >= 0.45 && _candIsLeaf))
                     : (_candTex.a >= 0.45 && _candIsLeaf);
                   if (_useShift) {
                     baseTex = _candTex;
@@ -2235,6 +2236,7 @@ export class BakedTreeRenderer {
         z: t.wz,
         heightM: t.heightM,
         radiusM: chopRad,
+        isSapling: t.species === SPECIES_MTN_SAPLING,
       });
 
       if (t.species !== SPECIES_DEAD_TREE && t.species !== SPECIES_MTN_DEAD_CONIFER && casters.length < 20) {

@@ -29,7 +29,7 @@ export const WOOD_PICKUP_PULL_RADIUS_M = 2.6;
 export const WOOD_PICKUP_COLLECT_RADIUS_M = 1.05;
 export const WOOD_DROP_MAX_ACTIVE = 128;
 
-export type ChopTargetKind = 'tree' | 'log' | 'stump' | 'stone' | 'campfire' | 'log_stool';
+export type ChopTargetKind = 'tree' | 'sapling' | 'log' | 'stump' | 'stone' | 'campfire' | 'log_stool';
 export type DropItemId = WoodItemId | 'stone' | 'stick';
 
 /** Returns swing cooldown in seconds for the currently held item against the given target kind. */
@@ -71,6 +71,16 @@ export interface ChoppableStoneCollider {
   z: number;
   radiusM: number;
   heightM: number;
+}
+
+export interface ChoppableSaplingCollider {
+  key: string;
+  x: number;
+  baseY: number;
+  z: number;
+  radiusM: number;
+  heightM: number;
+  species?: number;
 }
 
 export interface ChopTargetHit {
@@ -140,6 +150,11 @@ export function makeStoneKey(x: number, z: number): string {
   return `stone:${Math.round(x * 10)}_${Math.round(z * 10)}`;
 }
 
+/** Deterministic key for a procedural tree sapling (matches VegetationSystem removal key). */
+export function makeSaplingKey(x: number, z: number): string {
+  return `sapling:${Math.round(x * 10)}_${Math.round(z * 10)}`;
+}
+
 /**
  * Computes wood item drop count from tree height and trunk radius (thickness).
  * - Thin/short trees drop 2–3 wood logs
@@ -193,12 +208,9 @@ export function computeLogMaxHp(lengthM: number, radiusM: number): number {
   return Math.max(2, Math.min(6, Math.round(1.2 + len * 0.35 + r * 4.2)));
 }
 
-/** Computes wood items dropped when breaking a tree stump. */
-export function computeStumpDropCount(heightM: number, radiusM: number): number {
-  const h = Math.max(0.25, Number.isFinite(heightM) ? heightM : 0.6);
-  const r = Math.max(0.14, Number.isFinite(radiusM) ? radiusM : 0.3);
-  const raw = 0.5 + r * 3.8 + h * 0.7;
-  return Math.max(1, Math.min(4, Math.round(raw)));
+/** Computes wood items dropped when breaking a tree stump (always 1 log for a single stump). */
+export function computeStumpDropCount(_heightM: number, _radiusM: number): number {
+  return 1;
 }
 
 /** Computes hits required to break a tree stump. */
@@ -208,8 +220,35 @@ export function computeStumpMaxHp(heightM: number, radiusM: number): number {
   return Math.max(2, Math.min(5, Math.round(1.2 + r * 4.0 + h * 0.9)));
 }
 
+/**
+ * Computes hits required to break a sapling/little tree (easy to break: 1-2 hits).
+ * - Tiny saplings (<= 2.6 m) break in 1 hit
+ * - Taller young saplings (> 2.6 m) break in 2 hits (or 1 hit with a Stone Axe)
+ */
+export function computeSaplingMaxHp(heightM: number): number {
+  const h = Math.max(0.8, Number.isFinite(heightM) ? heightM : 2.2);
+  return h <= 2.6 ? 1 : 2;
+}
+
+/**
+ * Computes stick drops from a broken sapling/little tree (always sticks, capped at 5 max).
+ * - Tiny saplings drop 2-3 sticks
+ * - Larger saplings drop 4-5 sticks (never exceeds 5)
+ */
+export function computeSaplingDropCount(heightM: number, key = ''): number {
+  const h = Math.max(0.8, Number.isFinite(heightM) ? heightM : 2.2);
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = ((hash * 31) + key.charCodeAt(i)) | 0;
+  }
+  const jitter = Math.abs(hash) % 2; // 0 or 1
+  const base = h < 2.1 ? 2 : h < 3.4 ? 3 : 4;
+  return Math.max(1, Math.min(5, base + jitter));
+}
+
 export function computeTargetMaxHp(hit: ChopTargetHit): number {
   if (hit.kind === 'stone') return 1;
+  if (hit.kind === 'sapling') return computeSaplingMaxHp(hit.heightM);
   if (hit.kind === 'campfire' || hit.kind === 'log_stool') return 2;
   if (hit.kind === 'tree') return computeTreeMaxHp(hit.heightM, hit.radiusM);
   if (hit.kind === 'log') return computeLogMaxHp(hit.lengthM ?? 2.5, hit.radiusM);
@@ -218,6 +257,7 @@ export function computeTargetMaxHp(hit: ChopTargetHit): number {
 
 export function computeTargetDropCount(hit: ChopTargetHit): number {
   if (hit.kind === 'stone' || hit.kind === 'log_stool') return 1;
+  if (hit.kind === 'sapling') return computeSaplingDropCount(hit.heightM, hit.key);
   if (hit.kind === 'campfire') return 0;
   if (hit.kind === 'tree') return computeTreeDropCount(hit.heightM, hit.radiusM);
   if (hit.kind === 'log') return computeLogDropCount(hit.lengthM ?? 2.5, hit.radiusM);
@@ -273,7 +313,7 @@ export function computeFallDirectionXZ(
   return { dx: dx * c - dz * s, dz: dx * s + dz * c };
 }
 
-/** Raycasts against nearby trees, fallen logs, stumps, and breakable ground stones within reach. */
+/** Raycasts against nearby trees, saplings, fallen logs, stumps, and breakable ground stones within reach. */
 export function raycastChoppableTarget(
   ox: number,
   oy: number,
@@ -286,6 +326,7 @@ export function raycastChoppableTarget(
   stumps: ReadonlyArray<ChoppableStumpCollider>,
   reachM = CHOP_REACH_M,
   stones: ReadonlyArray<ChoppableStoneCollider> = [],
+  saplings: ReadonlyArray<ChoppableSaplingCollider> = [],
 ): ChopTargetHit | null {
   const dLen = Math.hypot(dirX, dirY, dirZ);
   if (dLen < 1e-6) return null;
@@ -300,8 +341,9 @@ export function raycastChoppableTarget(
   for (let i = 0; i < trees.length; i++) {
     const t = trees[i];
     if (t.id <= 0) continue;
-    const hitR = Math.max(0.24, t.radiusM * 1.12);
-    const cylH = Math.max(2.2, t.heightM);
+    const isSapling = t.isSapling === true;
+    const hitR = Math.max(isSapling ? 0.28 : 0.24, t.radiusM * (isSapling ? 1.25 : 1.12));
+    const cylH = Math.max(isSapling ? 1.4 : 2.2, t.heightM);
     const hit = rayIntersectCylinder(
       ox, oy, oz, dx, dy, dz,
       t.x, t.baseY - 0.2, t.z, cylH + 0.2, hitR,
@@ -311,9 +353,9 @@ export function raycastChoppableTarget(
     if (hit && hit.dist < bestDist) {
       bestDist = hit.dist;
       best = {
-        kind: 'tree',
+        kind: isSapling ? 'sapling' : 'tree',
         key: makeTreeKey(t.id),
-        label: 'Tree',
+        label: isSapling ? 'Sapling' : 'Tree',
         dist: hit.dist,
         x: ox + dx * hit.dist,
         y: oy + dy * hit.dist,
@@ -432,6 +474,39 @@ export function raycastChoppableTarget(
         originX: rk.x,
         originY: rk.baseY,
         originZ: rk.z,
+      };
+    }
+  }
+
+  // 5) Procedural tree saplings (1-2 hits, drop only sticks up to 5)
+  for (let i = 0; i < saplings.length; i++) {
+    const sp = saplings[i];
+    const hitR = Math.max(0.28, sp.radiusM * 1.25);
+    const cylH = Math.max(1.2, sp.heightM);
+    const hit = rayIntersectCylinder(
+      ox, oy, oz, dx, dy, dz,
+      sp.x, sp.baseY - 0.2, sp.z, cylH + 0.2, hitR,
+      bestDist,
+      true,
+    );
+    if (hit && hit.dist < bestDist) {
+      bestDist = hit.dist;
+      best = {
+        kind: 'sapling',
+        key: sp.key,
+        label: 'Sapling',
+        dist: hit.dist,
+        x: ox + dx * hit.dist,
+        y: oy + dy * hit.dist,
+        z: oz + dz * hit.dist,
+        nx: hit.nx,
+        ny: hit.ny,
+        nz: hit.nz,
+        heightM: sp.heightM,
+        radiusM: sp.radiusM,
+        originX: sp.x,
+        originY: sp.baseY,
+        originZ: sp.z,
       };
     }
   }

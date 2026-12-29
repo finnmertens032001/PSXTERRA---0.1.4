@@ -259,7 +259,7 @@ export class WeatherSystem {
   private mode: WeatherMode = 'auto';
   private climateKind: ClimateKind = 'temperate';
   private autoKind: ActiveWeatherKind = 'clear';
-  private autoTimerS = 140;
+  private autoTimerS = 660;
   private intensityTarget = 0.72;
   private strikeTimerS = 8.0;
   private flashTimer = 0;
@@ -307,6 +307,21 @@ export class WeatherSystem {
     // Deterministic fast LCG for repeatable weather & unit tests
     this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
     return this.rngState / 4294967296;
+  }
+
+  /** Re-seeds the weather RNG (omit seed for a fresh runtime seed on each map load). */
+  seedRng(seed?: number): void {
+    const raw =
+      seed !== undefined && Number.isFinite(seed)
+        ? seed >>> 0
+        : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    this.rngState = raw === 0 ? 1337 : raw;
+  }
+
+  /** Resets the dynamic auto-weather cycle for a newly loaded map while keeping the current mode. */
+  resetAutoCycle(climate?: ClimateKind): void {
+    const targetClimate = climate ?? this.climateKind;
+    this.setClimateKind(targetClimate, true);
   }
 
   setCoverageOverride(cov: number | null): void {
@@ -373,18 +388,18 @@ export class WeatherSystem {
       this.autoTimerS = 260 + this.rand() * 140;
     } else if (kind === 'savanna') {
       this.autoKind = 'clear';
-      this.autoTimerS = 180 + this.rand() * 120;
+      this.autoTimerS = 420 + this.rand() * 360;
     } else if (kind === 'mediterranean') {
       this.autoKind = 'clear';
-      this.autoTimerS = 210 + this.rand() * 120;
+      this.autoTimerS = 480 + this.rand() * 420;
     } else if (kind === 'tropicalParadise') {
       this.autoKind = 'clear';
-      this.autoTimerS = 160 + this.rand() * 90;
+      this.autoTimerS = 360 + this.rand() * 300;
     } else {
-      // Preserve exact default temperate behavior
+      // Temperate: start with a generous clear spell (10–19 min) instead of raining right after load
       if (seedInitial) {
         this.autoKind = 'clear';
-        this.autoTimerS = 140;
+        this.autoTimerS = 600 + this.rand() * 540;
       }
     }
 
@@ -566,59 +581,73 @@ export class WeatherSystem {
       return;
     }
 
-    // Temperate default cycle (strictly unchanged)
+    // Temperate default cycle: predominantly clear skies with occasional varied rain/storms
     if (this.autoKind === 'clear') {
-      if (r < 0.32) {
-        this.autoKind = 'distant_thunder';
-        this.autoTimerS = 70 + this.rand() * 55;
-      } else if (r < 0.72) {
+      if (r < 0.65) {
+        this.autoKind = 'clear';
+        this.autoTimerS = 480 + this.rand() * 420;
+      } else if (r < 0.83) {
         this.autoKind = 'light_rain';
         this.autoTimerS = 75 + this.rand() * 65;
+      } else if (r < 0.92) {
+        this.autoKind = 'distant_thunder';
+        this.autoTimerS = 65 + this.rand() * 55;
       } else {
         this.autoKind = 'rain';
-        this.autoTimerS = 85 + this.rand() * 80;
+        this.autoTimerS = 80 + this.rand() * 75;
       }
     } else if (this.autoKind === 'distant_thunder') {
-      if (r < 0.40) {
+      if (r < 0.25) {
         this.autoKind = 'heavy_rain';
-        this.autoTimerS = 70 + this.rand() * 65;
-      } else if (r < 0.75) {
+        this.autoTimerS = 65 + this.rand() * 55;
+      } else if (r < 0.55) {
         this.autoKind = 'thunderstorm';
-        this.autoTimerS = 75 + this.rand() * 65;
+        this.autoTimerS = 70 + this.rand() * 60;
       } else {
         this.autoKind = 'clear';
-        this.autoTimerS = 140 + this.rand() * 100;
+        this.autoTimerS = 420 + this.rand() * 360;
       }
     } else if (this.autoKind === 'light_rain') {
-      if (r < 0.62) {
+      if (r < 0.42) {
         this.autoKind = 'rain';
-        this.autoTimerS = 85 + this.rand() * 75;
+        this.autoTimerS = 75 + this.rand() * 70;
       } else {
         this.autoKind = 'clear';
-        this.autoTimerS = 140 + this.rand() * 100;
+        this.autoTimerS = 420 + this.rand() * 420;
       }
     } else if (this.autoKind === 'rain') {
-      if (r < 0.42) {
+      if (r < 0.22) {
         this.autoKind = 'heavy_rain';
-        this.autoTimerS = 70 + this.rand() * 65;
-      } else if (r < 0.65) {
+        this.autoTimerS = 65 + this.rand() * 55;
+      } else if (r < 0.42) {
         this.autoKind = 'light_rain';
-        this.autoTimerS = 60 + this.rand() * 50;
+        this.autoTimerS = 55 + this.rand() * 45;
       } else {
         this.autoKind = 'clear';
-        this.autoTimerS = 150 + this.rand() * 110;
+        this.autoTimerS = 480 + this.rand() * 420;
       }
     } else if (this.autoKind === 'heavy_rain') {
-      if (r < 0.48) {
+      if (r < 0.30) {
         this.autoKind = 'thunderstorm';
-        this.autoTimerS = 75 + this.rand() * 65;
-      } else {
+        this.autoTimerS = 65 + this.rand() * 55;
+      } else if (r < 0.75) {
         this.autoKind = 'rain';
-        this.autoTimerS = 75 + this.rand() * 65;
+        this.autoTimerS = 65 + this.rand() * 55;
+      } else {
+        this.autoKind = 'clear';
+        this.autoTimerS = 420 + this.rand() * 360;
       }
     } else {
-      this.autoKind = r < 0.45 ? 'heavy_rain' : r < 0.80 ? 'rain' : 'clear';
-      this.autoTimerS = 95 + this.rand() * 85;
+      if (r < 0.20) {
+        this.autoKind = 'heavy_rain';
+        this.autoTimerS = 65 + this.rand() * 55;
+      } else if (r < 0.55) {
+        this.autoKind = 'rain';
+        this.autoTimerS = 70 + this.rand() * 60;
+      } else {
+        this.autoKind = 'clear';
+        this.autoTimerS = 480 + this.rand() * 420;
+      }
     }
     this.state.activeKind = this.autoKind;
   }
