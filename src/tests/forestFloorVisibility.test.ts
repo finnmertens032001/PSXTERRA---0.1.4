@@ -387,4 +387,23 @@ describe('Forest floor visual restoration & visibility', () => {
     // Birch is lighter/drier (lower moss/leaf ratio) than beech
     expect(birch.maxB / Math.max(1, birch.maxR)).toBeLessThan(beech.maxB / Math.max(1, beech.maxR));
   });
+
+  it('protects tree bark from leaf-flutter holes and keeps ground texture fade spans short', () => {
+    const bakedSrc = readFileSync(resolve('src/world/bakedTreeRenderer.ts'), 'utf8');
+    const vegSrc = readFileSync(resolve('src/world/vegetation.ts'), 'utf8');
+    const shaderSrc = readFileSync(resolve('src/terrain/biomeTerrainShader.ts'), 'utf8');
+
+    // Outer-rim transparent shifts must only run on leaf pixels, never opaque bark
+    expect(bakedSrc).toContain('(_origIsLeaf && _isOuterRim && _candTex.a < 0.45)');
+    expect(vegSrc).toContain('(_voLeaf && _vOuterRim && _vcTex.a < 0.45)');
+    // Warm-leaf threshold in linear RGB stays strictly above brown/cork bark values
+    expect(bakedSrc).toContain('baseTex.r > 0.26 && baseTex.g > baseTex.b * 4.2');
+    expect(vegSrc).toContain('sampledDiffuseColor.r > 0.26 && sampledDiffuseColor.g > sampledDiffuseColor.b * 4.2');
+
+    // Ground fade spans stay tightened (smooth yet short transitions)
+    expect(shaderSrc).toContain('smoothstep(0.42, 0.76, ecoW + ecoBreak + dithEco)');
+    expect(shaderSrc).toContain('smoothstep(0.42, 0.68, rawForest + forestEdgeBreak)');
+    expect(shaderSrc).toContain('float litCore = smoothstep(0.18, 0.40, lit.a);');
+    expect(shaderSrc).toContain('float litCov = smoothstep(0.16, 0.42, lit.a + patchOpen * litCore + dithLit * 0.14 * litCore);');
+  });
 });

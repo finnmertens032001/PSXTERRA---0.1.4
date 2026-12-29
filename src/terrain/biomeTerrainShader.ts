@@ -502,7 +502,7 @@ export function createBiomeTerrainMaterial(
         vec2 wr1 = vec2(wp.x * 0.80 - wp.y * 0.60, wp.x * 0.60 + wp.y * 0.80);
         vec2 wr2 = vec2(wp.x * 0.36 + wp.y * 0.93, -wp.x * 0.93 + wp.y * 0.36);
         float nearBankDamp = 1.0 - smoothstep(0.02, 0.25, bW);
-        float warpAmpM = clamp(uBiomeCellM * 0.42, 4.0, 22.0) * nearBankDamp;
+        float warpAmpM = clamp(uBiomeCellM * 0.28, 3.0, 14.0) * nearBankDamp;
         vec2 edgeWarp = (
           vec2(
             sin(wr1.y * 0.021 + cos(wr1.x * 0.017)) * 0.68 + sin(wr2.x * 0.047 + cos(wr2.y * 0.039)) * 0.32,
@@ -580,11 +580,11 @@ export function createBiomeTerrainMaterial(
 
         // Open-ground & transition biome surface differentiation (wetlands, dry grasslands, heathlands, mountain meadows)
         if (uHasSurfaceMap > 0.5) {
-          float dithSurf = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(65.0, 145.0, camDist));
+          float dithSurf = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(45.0, 105.0, camDist));
 
           // Dry grassland: muted straw-olive grass with sparse warm earth break-up (never desert sand)
           if (surfDry > 0.06) {
-            float dryW = smoothstep(0.14, 0.86, surfDry + (sPatchA - 0.5) * 0.18 + dithSurf * 0.4);
+            float dryW = smoothstep(0.24, 0.72, surfDry + (sPatchA - 0.5) * 0.16 + dithSurf * 0.4);
             vec3 drySoil = sampleMainGround(vec2(0.5, 0.0), rotSurf * 0.092 + vec2(0.23, 0.41)) * vec3(0.96, 0.90, 0.68);
             vec3 dryGrass = col * vec3(1.08, 1.00, 0.72);
             float bareMask = smoothstep(0.64, 0.92, sPatchA * 0.58 + sFine * 0.42 + dithSurf);
@@ -593,7 +593,7 @@ export function createBiomeTerrainMaterial(
 
           // Heathland / shrubland: muted olive-heather and peaty scrub floor with cool moss pockets
           if (surfHeath > 0.08) {
-            float heathW = smoothstep(0.16, 0.88, surfHeath + (sPatchB - 0.5) * 0.16 + dithSurf * 0.4);
+            float heathW = smoothstep(0.26, 0.74, surfHeath + (sPatchB - 0.5) * 0.14 + dithSurf * 0.4);
             vec3 scrubTex = sampleMainGround(vec2(0.0, 0.5), rotSurf * 0.115 + vec2(0.41, 0.17));
             vec3 heathTone = mix(vec3(0.92, 0.86, 0.72), vec3(0.84, 0.78, 0.82), smoothstep(0.50, 0.86, sPatchB));
             col = mix(col, scrubTex * heathTone * (0.86 + sFine * 0.22), heathW * 0.44);
@@ -601,16 +601,16 @@ export function createBiomeTerrainMaterial(
 
           // Mountain meadow: cooler fresh upland green turf with subtle alpine moss & herb variation
           if (surfMtn > 0.08) {
-            float mtnW = smoothstep(0.16, 0.88, surfMtn + dithSurf * 0.35);
+            float mtnW = smoothstep(0.26, 0.74, surfMtn + dithSurf * 0.35);
             vec3 mtnTurf = col * mix(vec3(0.86, 1.02, 0.88), vec3(0.96, 1.06, 0.82), sPatchA);
             col = mix(col, mtnTurf, mtnW * 0.42);
           }
 
           // Wetlands / marshes: gradual transition through lush wet grass -> mossy hummocks -> dark damp mud/peat
           if (surfWet > 0.05) {
-            float wetBreak = (sPatchA - 0.5) * 0.22 + (sPatchB - 0.5) * 0.12;
-            float wetOuter = smoothstep(0.08, 0.56, surfWet + wetBreak * 0.75 + dithSurf * 0.4);
-            float wetInner = smoothstep(0.32, 0.88, surfWet + wetBreak + dithSurf * 0.5);
+            float wetBreak = (sPatchA - 0.5) * 0.18 + (sPatchB - 0.5) * 0.10;
+            float wetOuter = smoothstep(0.18, 0.52, surfWet + wetBreak * 0.75 + dithSurf * 0.4);
+            float wetInner = smoothstep(0.40, 0.78, surfWet + wetBreak + dithSurf * 0.5);
             vec3 mudTex = sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.12);
             vec3 bogMoss = sampleMainGround(vec2(0.5, 0.5), rotSurf * 0.086 + vec2(0.13, 0.67)) * vec3(0.68, 0.94, 0.56);
             vec3 wetGrass = col * vec3(0.78, 0.94, 0.68);
@@ -670,9 +670,9 @@ export function createBiomeTerrainMaterial(
             vec3 wetMud = sampleExtraGround(vec2(0.0, 0.0), tileUv * 1.08) * vec3(0.68, 0.68, 0.58);
             floorTex = mix(floorTex * vec3(0.78, 0.90, 0.74), wetMud, smoothstep(0.28, 0.84, surfWet) * 0.44);
           }
-          float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(65.0, 140.0, camDist));
-          float ecoBreak = (sPatchB - 0.5) * 0.16;
-          float ecoBlend = clamp(smoothstep(0.32, 0.90, ecoW + ecoBreak + dithEco), 0.0, 1.0);
+          float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(45.0, 105.0, camDist));
+          float ecoBreak = (sPatchB - 0.5) * 0.12;
+          float ecoBlend = clamp(smoothstep(0.42, 0.76, ecoW + ecoBreak + dithEco), 0.0, 1.0);
           // Suppress temperate green forest-moss carpet on hot desert dunes & palm oases
           ecoBlend *= (1.0 - smoothstep(0.18, 0.72, max(warmDesert, warmPalm * 0.95)));
           col = mix(col, floorTex * ecoTint, ecoBlend * 0.68);
@@ -1324,10 +1324,10 @@ export function createBiomeTerrainMaterial(
           float rawForest = uHasEcoMap > 0.5
             ? clamp(texture2D(uEcoMap, worldUv).a, 0.0, 1.0)
             : biomeForestW;
-          float forestEdgeBreak = (sPatchB - 0.5) * 0.14 * smoothstep(0.08, 0.35, rawForest);
+          float forestEdgeBreak = (sPatchB - 0.5) * 0.10 * smoothstep(0.12, 0.36, rawForest);
           float forestMask = uHasEcoMap > 0.5
-            ? smoothstep(0.32, 0.84, rawForest + forestEdgeBreak)
-            : smoothstep(0.36, 0.84, rawForest + forestEdgeBreak);
+            ? smoothstep(0.42, 0.68, rawForest + forestEdgeBreak)
+            : smoothstep(0.44, 0.70, rawForest + forestEdgeBreak);
           float warmSuppress = 1.0 - smoothstep(0.10, 0.42, max(max(warmDesert, warmSavanna), max(warmPalm, tpMask)));
           float medSuppress = 1.0 - smoothstep(0.30, 0.78, warmMed);
           float gladeSuppress = 1.0;
@@ -1340,7 +1340,7 @@ export function createBiomeTerrainMaterial(
               float ga = atan(gd.y, gd.x);
               float gwob = clamp(1.0 + 0.12 * sin(ga * 3.0 + float(gi + 1) * 1.7) + 0.08 * cos(ga * 5.0 - float(gi + 1) * 2.9), 0.74, 1.30);
               float nd = length(gd) / max(12.0, g.z * gwob);
-              gClearLit = max(gClearLit, 1.0 - smoothstep(0.58, 1.08, nd));
+              gClearLit = max(gClearLit, 1.0 - smoothstep(0.68, 1.00, nd));
             }
             gladeSuppress = 1.0 - gClearLit;
           }
@@ -1349,8 +1349,8 @@ export function createBiomeTerrainMaterial(
             vec4 lit = texture2D(uLitterMap, worldUv);
             float litA = lit.a * envKeep;
             if (litA > 0.005 && lit.a > 0.12) {
-            float nearFloorFade = 1.0 - smoothstep(280.0, 720.0, camDist) * 0.48;
-            float dithLit = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(55.0, 130.0, camDist));
+            float nearFloorFade = 1.0 - smoothstep(220.0, 560.0, camDist) * 0.48;
+            float dithLit = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(42.0, 96.0, camDist));
             vec2 litRot = vec2(vBiomeWorldPos.x * 0.80 - vBiomeWorldPos.z * 0.60, vBiomeWorldPos.x * 0.60 + vBiomeWorldPos.z * 0.80);
             vec2 litWarp = (vec2(sPatchA, sPatchB) - 0.5) * 0.28;
             vec2 uvLitA = litRot * 0.225 + litWarp;
@@ -1434,8 +1434,8 @@ export function createBiomeTerrainMaterial(
             float patchOpen = (sPatchA - 0.5) * 0.22 + (sPatchB - 0.5) * 0.14 + hollowAccum * 0.22 - ridgeExpose * 0.16;
             float standMaxCov = mix(0.92, 0.66, needleShare * pineMix);
             // Multiply noise offset by litCore so clearings & open meadows (low litA) NEVER receive stray brown litter
-            float litCore = smoothstep(0.12, 0.52, lit.a);
-            float litCov = smoothstep(0.10, 0.58, lit.a + patchOpen * litCore + dithLit * 0.14 * litCore);
+            float litCore = smoothstep(0.18, 0.40, lit.a);
+            float litCov = smoothstep(0.16, 0.42, lit.a + patchOpen * litCore + dithLit * 0.14 * litCore);
             float litBlend = clamp(litCov * litCore * standMaxCov, 0.0, standMaxCov) * envKeep * nearFloorFade;
             col = mix(col, litCombined, litBlend);
             litterStrength = litBlend;

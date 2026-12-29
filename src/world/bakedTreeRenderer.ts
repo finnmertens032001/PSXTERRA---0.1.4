@@ -823,9 +823,9 @@ function makeBakedTierMaterial(
                 swayAmp > 0
                   ? `
               // Leaf-only wind flutter in linear RGB space: all leafy species rustle while trunks/bark stay 100% locked solid.
-              float _tHalf = mix(0.075, 0.020, clamp(vQuadUv.y, 0.0, 1.0));
-              float _trunkCore = 1.0 - smoothstep(_tHalf * 0.72, _tHalf * 1.18, abs(vQuadUv.x - 0.5));
-              float _outerW = smoothstep(0.03, 0.14, abs(vQuadUv.x - 0.5)) * smoothstep(0.06, 0.22, vQuadUv.y);
+              float _tHalf = mix(0.095, 0.032, clamp(vQuadUv.y, 0.0, 1.0));
+              float _trunkCore = 1.0 - smoothstep(_tHalf * 0.78, _tHalf * 1.24, abs(vQuadUv.x - 0.5));
+              float _outerW = smoothstep(0.04, 0.16, abs(vQuadUv.x - 0.5)) * smoothstep(0.08, 0.24, vQuadUv.y);
               float _topW = smoothstep(0.36, 0.88, vQuadUv.y);
               float _trunkLockMask = ${trunkLockY > 0.001 ? `smoothstep(${trunkLockY.toFixed(3)}, ${(trunkLockY + 0.08).toFixed(3)}, vQuadUv.y)` : '1.0'};
               float _leafRegion = (1.0 - _trunkCore) * clamp(max(_outerW, _topW * 0.70), 0.0, 1.0) * _trunkLockMask;
@@ -844,9 +844,9 @@ function makeBakedTierMaterial(
                 float _oMx = max(max(baseTex.r, baseTex.g), baseTex.b);
                 float _oMn = min(min(baseTex.r, baseTex.g), baseTex.b);
                 float _oRelSat = (_oMx - _oMn) / max(_oMx, 0.004);
-                // Strictly require green >= red below upper canopy so warm tan/brown bark (e.g. baobab) is never treated as leaves.
-                bool _origCoolLeaf = (_oRelSat > 0.28) && (baseTex.g > baseTex.r * 1.03 || baseTex.b > baseTex.r * 1.05 || (vQuadUv.y > 0.58 && baseTex.g > baseTex.r * 0.90 && baseTex.g > baseTex.b * 1.25));
-                bool _origWarmLeaf = ${isDeciduous ? '(_oRelSat > 0.50 && baseTex.r > 0.09 && baseTex.g > baseTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
+                // Strictly separate genuine green/autumn leaves from linear-RGB brown, reddish, cork, grey, and mossy bark.
+                bool _origCoolLeaf = (_oRelSat > 0.30) && (baseTex.g > baseTex.r * 1.08 || baseTex.b > baseTex.r * 1.12);
+                bool _origWarmLeaf = ${isDeciduous ? '(_oRelSat > 0.68 && baseTex.r > 0.26 && baseTex.g > baseTex.b * 4.2 && vQuadUv.y > 0.32)' : 'false'};
                 bool _origIsLeaf = _origCoolLeaf || _origWarmLeaf;
                 bool _origIsBark = (baseTex.a >= 0.45 && !_origIsLeaf);
                 if (!_origIsBark) {
@@ -854,12 +854,12 @@ function makeBakedTierMaterial(
                   float _cMx = max(max(_candTex.r, _candTex.g), _candTex.b);
                   float _cMn = min(min(_candTex.r, _candTex.g), _candTex.b);
                   float _cRelSat = (_cMx - _cMn) / max(_cMx, 0.004);
-                  bool _candCoolLeaf = (_cRelSat > 0.28) && (_candTex.g > _candTex.r * 1.03 || _candTex.b > _candTex.r * 1.05 || (vQuadUv.y > 0.58 && _candTex.g > _candTex.r * 0.90 && _candTex.g > _candTex.b * 1.25));
-                  bool _candWarmLeaf = ${isDeciduous ? '(_cRelSat > 0.50 && _candTex.r > 0.09 && _candTex.g > _candTex.b * 1.4 && vQuadUv.y > 0.22)' : 'false'};
+                  bool _candCoolLeaf = (_cRelSat > 0.30) && (_candTex.g > _candTex.r * 1.08 || _candTex.b > _candTex.r * 1.12);
+                  bool _candWarmLeaf = ${isDeciduous ? '(_cRelSat > 0.68 && _candTex.r > 0.26 && _candTex.g > _candTex.b * 4.2 && vQuadUv.y > 0.32)' : 'false'};
                   bool _candIsLeaf = _candCoolLeaf || _candWarmLeaf;
-                  bool _isOuterRim = abs(vQuadUv.x - 0.5) > 0.28 || vQuadUv.y > 0.78;
+                  bool _isOuterRim = abs(vQuadUv.x - 0.5) > 0.30 || vQuadUv.y > 0.80;
                   bool _useShift = (baseTex.a >= 0.45)
-                    ? ((_isOuterRim && _candTex.a < 0.45) || (_candTex.a >= 0.45 && _candIsLeaf))
+                    ? ((_origIsLeaf && _isOuterRim && _candTex.a < 0.45) || (_candTex.a >= 0.45 && _candIsLeaf))
                     : (_candTex.a >= 0.45 && _candIsLeaf);
                   if (_useShift) {
                     baseTex = _candTex;

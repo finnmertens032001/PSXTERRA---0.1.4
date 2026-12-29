@@ -63,10 +63,13 @@ const CLIMATE_BOXES: readonly ClimateBox[] = [
   { kind: 'mediterranean', latMin: 35.8, latMax: 41.8, lonMin: -9.8, lonMax: 4.5, featherDeg: 1.8 },
   // Southern France (Provence / Languedoc / Corsica; strictly below Alps)
   { kind: 'mediterranean', latMin: 41.2, latMax: 43.9, lonMin: 2.0, lonMax: 9.8, featherDeg: 1.2 },
-  // Italy (Tuscany south through Sicily & Sardinia; Po valley / Alps excluded)
-  { kind: 'mediterranean', latMin: 36.4, latMax: 44.1, lonMin: 8.0, lonMax: 18.8, featherDeg: 1.1 },
-  // Adriatic coast (Dalmatia, Montenegro, Albania — narrow coastal belt, well west/south of Carpathians)
-  { kind: 'mediterranean', latMin: 39.5, latMax: 43.8, lonMin: 14.5, lonMax: 20.6, featherDeg: 1.2, strength: 0.9 },
+  // Central/northern peninsular Italy, Sardinia & Sicily (Po valley / Alps excluded; stops at Adriatic coast)
+  { kind: 'mediterranean', latMin: 36.4, latMax: 43.9, lonMin: 8.0, lonMax: 15.6, featherDeg: 1.0 },
+  // Southern Italy (Campania, Puglia, Calabria & Sicily)
+  { kind: 'mediterranean', latMin: 36.4, latMax: 41.9, lonMin: 12.2, lonMax: 18.6, featherDeg: 0.9 },
+  // Adriatic coast — stepped narrow Dalmatian, Montenegrin & Albanian coastal belts (excludes inland Bosnia / Dinaric Alps)
+  { kind: 'mediterranean', latMin: 42.8, latMax: 44.0, lonMin: 14.8, lonMax: 16.8, featherDeg: 0.55, strength: 0.95 },
+  { kind: 'mediterranean', latMin: 39.5, latMax: 42.8, lonMin: 16.8, lonMax: 20.0, featherDeg: 0.55, strength: 0.95 },
   // Greece, Aegean, Crete & Cyprus
   { kind: 'mediterranean', latMin: 34.4, latMax: 41.4, lonMin: 19.2, lonMax: 34.8, featherDeg: 1.4 },
   // Western & southern Anatolia (Turkey coast)

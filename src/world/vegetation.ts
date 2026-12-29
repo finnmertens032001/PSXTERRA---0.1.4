@@ -1148,9 +1148,9 @@ function makeFoliageBandMaterial(
         hasLeafFlutter
           ? `#ifdef USE_MAP
               vec4 sampledDiffuseColor = texture2D( map, vMapUv );
-              float _vtHalf = mix(0.075, 0.020, clamp(vVegQuadUv.y, 0.0, 1.0));
-              float _vTrunkCore = 1.0 - smoothstep(_vtHalf * 0.72, _vtHalf * 1.18, abs(vVegQuadUv.x - 0.5));
-              float _vOuterW = smoothstep(0.03, 0.14, abs(vVegQuadUv.x - 0.5)) * smoothstep(0.06, 0.22, vVegQuadUv.y);
+              float _vtHalf = mix(0.095, 0.032, clamp(vVegQuadUv.y, 0.0, 1.0));
+              float _vTrunkCore = 1.0 - smoothstep(_vtHalf * 0.78, _vtHalf * 1.24, abs(vVegQuadUv.x - 0.5));
+              float _vOuterW = smoothstep(0.04, 0.16, abs(vVegQuadUv.x - 0.5)) * smoothstep(0.08, 0.24, vVegQuadUv.y);
               float _vTopW = smoothstep(0.36, 0.88, vVegQuadUv.y);
               float _vLeafReg = (1.0 - _vTrunkCore) * clamp(max(_vOuterW, _vTopW * 0.70), 0.0, 1.0);
               if (_vLeafReg > 0.02 && uWindStrength > 0.05 && vCamDist < 95.0) {
@@ -1167,18 +1167,18 @@ function makeFoliageBandMaterial(
                 float _voMx = max(max(sampledDiffuseColor.r, sampledDiffuseColor.g), sampledDiffuseColor.b);
                 float _voMn = min(min(sampledDiffuseColor.r, sampledDiffuseColor.g), sampledDiffuseColor.b);
                 float _voSat = (_voMx - _voMn) / max(_voMx, 0.004);
-                bool _voLeaf = ((_voSat > 0.28) && (sampledDiffuseColor.g > sampledDiffuseColor.r * 1.03 || sampledDiffuseColor.b > sampledDiffuseColor.r * 1.05 || (sampledDiffuseColor.g > sampledDiffuseColor.r * 0.90 && sampledDiffuseColor.g > sampledDiffuseColor.b * 1.25)))
-                  || ${isDeciduous ? '(_voSat > 0.50 && sampledDiffuseColor.r > 0.09 && sampledDiffuseColor.g > sampledDiffuseColor.b * 1.4 && vVegQuadUv.y > 0.22)' : 'false'};
+                bool _voLeaf = ((_voSat > 0.30) && (sampledDiffuseColor.g > sampledDiffuseColor.r * 1.08 || sampledDiffuseColor.b > sampledDiffuseColor.r * 1.12))
+                  || ${isDeciduous ? '(_voSat > 0.68 && sampledDiffuseColor.r > 0.26 && sampledDiffuseColor.g > sampledDiffuseColor.b * 4.2 && vVegQuadUv.y > 0.32)' : 'false'};
                 if (!(sampledDiffuseColor.a >= 0.45 && !_voLeaf)) {
                   vec4 _vcTex = texture2D( map, _vcUv );
                   float _vcMx = max(max(_vcTex.r, _vcTex.g), _vcTex.b);
                   float _vcMn = min(min(_vcTex.r, _vcTex.g), _vcTex.b);
                   float _vcSat = (_vcMx - _vcMn) / max(_vcMx, 0.004);
-                  bool _vcLeaf = ((_vcSat > 0.28) && (_vcTex.g > _vcTex.r * 1.03 || _vcTex.b > _vcTex.r * 1.05 || (_vcTex.g > _vcTex.r * 0.90 && _vcTex.g > _vcTex.b * 1.25)))
-                    || ${isDeciduous ? '(_vcSat > 0.50 && _vcTex.r > 0.09 && _vcTex.g > _vcTex.b * 1.4 && vVegQuadUv.y > 0.22)' : 'false'};
-                  bool _vOuterRim = abs(vVegQuadUv.x - 0.5) > 0.28 || vVegQuadUv.y > 0.78;
+                  bool _vcLeaf = ((_vcSat > 0.30) && (_vcTex.g > _vcTex.r * 1.08 || _vcTex.b > _vcTex.r * 1.12))
+                    || ${isDeciduous ? '(_vcSat > 0.68 && _vcTex.r > 0.26 && _vcTex.g > _vcTex.b * 4.2 && vVegQuadUv.y > 0.32)' : 'false'};
+                  bool _vOuterRim = abs(vVegQuadUv.x - 0.5) > 0.30 || vVegQuadUv.y > 0.80;
                   bool _vUse = (sampledDiffuseColor.a >= 0.45)
-                    ? ((_vOuterRim && _vcTex.a < 0.45) || (_vcTex.a >= 0.45 && _vcLeaf))
+                    ? ((_voLeaf && _vOuterRim && _vcTex.a < 0.45) || (_vcTex.a >= 0.45 && _vcLeaf))
                     : (_vcTex.a >= 0.45 && _vcLeaf);
                   if (_vUse) sampledDiffuseColor = _vcTex;
                 }

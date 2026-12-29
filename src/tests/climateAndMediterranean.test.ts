@@ -133,6 +133,38 @@ describe('Step 1: offline Köppen climate lookup', () => {
     expect(dominantClimateKind(lookupClimateWeights(36.50, -117.10))).toBe('hotDesert'); // Death Valley
   });
 
+  it('classifies inland Bosnia and Serbia as temperate while keeping Adriatic and Italian coasts Mediterranean', () => {
+    const inlandBalkans: Array<[string, number, number]> = [
+      ['Bosnia forest', 44.244, 18.956],
+      ['Sarajevo', 43.86, 18.41],
+      ['Tuzla', 44.54, 18.67],
+      ['Zenica', 44.20, 17.91],
+      ['Banja Luka', 44.77, 17.19],
+      ['Belgrade', 44.79, 20.45],
+    ];
+    for (const [name, lat, lon] of inlandBalkans) {
+      const w = lookupClimateWeights(lat, lon);
+      expect(w.temperate, `${name} should stay temperate`).toBe(1);
+      expect(w.mediterranean, `${name} should have zero Mediterranean weight`).toBe(0);
+      expect(dominantClimateKind(w), `${name} dominant climate`).toBe('temperate');
+    }
+
+    const coastalMed: Array<[string, number, number]> = [
+      ['Split', 43.51, 16.44],
+      ['Dubrovnik', 42.65, 18.09],
+      ['Zadar', 44.12, 15.23],
+      ['Tirana', 41.33, 19.82],
+      ['Ancona', 43.62, 13.52],
+      ['Bari', 41.12, 16.87],
+      ['Lecce', 40.35, 18.17],
+    ];
+    for (const [name, lat, lon] of coastalMed) {
+      const w = lookupClimateWeights(lat, lon);
+      expect(w.mediterranean, `${name} should stay Mediterranean`).toBeGreaterThan(0.8);
+      expect(dominantClimateKind(w), `${name} dominant climate`).toBe('mediterranean');
+    }
+  });
+
   it('transitions smoothly across soft climate borders', () => {
     // Stepping north out of Provence toward the French Alps
     const south = lookupClimateWeights(43.7, 5.5).mediterranean;
