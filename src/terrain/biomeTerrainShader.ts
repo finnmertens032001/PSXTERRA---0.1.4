@@ -368,18 +368,18 @@ export function createBiomeTerrainMaterial(
           float mixAB = clamp(smoothstep(0.32, 0.68, patchB + bOff), 0.0, 1.0);
           vec3 floorC = mix(texA, texB, mixAB * 0.58) * vec3(0.92, 1.04, 0.84);
 
-          // Damp humus & leaf-loam hollows break up uniform green carpet (earthy brown-olive depth)
-          float soilMask = smoothstep(0.58, 0.86, (1.0 - patchA) * 0.68 + fineMix * 0.32 + bOff);
-          floorC = mix(floorC, soilTex * vec3(0.84, 0.72, 0.52), soilMask * 0.44);
+          // Subtle damp humus hollows (avoid blanket brown carpet in sparse open woods)
+          float soilMask = smoothstep(0.68, 0.92, (1.0 - patchA) * 0.68 + fineMix * 0.32 + bOff);
+          floorC = mix(floorC, soilTex * vec3(0.76, 0.74, 0.58), soilMask * 0.14);
 
           // Distinct irregular woodland moss pockets (never a flat uniform carpet)
           float mossMask = smoothstep(0.46, 0.80, patchA * 0.68 + patchB * 0.32 + bOff);
-          floorC = mix(floorC, mossTex * vec3(0.86, 1.12, 0.76), mossMask * 0.58);
+          floorC = mix(floorC, mossTex * vec3(0.86, 1.12, 0.76), mossMask * 0.56);
 
-          // Warm russet-ochre leaf litter shift in temperate forests
+          // Very gentle organic warmth variation (real leaf litter comes strictly from uLitterMap under trees)
           float temperate = 1.0 - smoothstep(0.35, 0.72, elevM / max(uTreeLineM, 100.0));
-          float litterTone = smoothstep(0.52, 0.84, patchB * 0.6 + (1.0 - fineMix) * 0.4 + bOff);
-          floorC = mix(floorC, floorC * vec3(1.12, 0.96, 0.72), litterTone * temperate * 0.34);
+          float litterTone = smoothstep(0.58, 0.88, patchB * 0.6 + (1.0 - fineMix) * 0.4 + bOff);
+          floorC = mix(floorC, floorC * vec3(1.04, 0.98, 0.84), litterTone * temperate * 0.06);
           return floorC;
         }
 
@@ -675,7 +675,11 @@ export function createBiomeTerrainMaterial(
           float ecoBlend = clamp(smoothstep(0.42, 0.76, ecoW + ecoBreak + dithEco), 0.0, 1.0);
           // Suppress temperate green forest-moss carpet on hot desert dunes & palm oases
           ecoBlend *= (1.0 - smoothstep(0.18, 0.72, max(warmDesert, warmPalm * 0.95)));
-          col = mix(col, floorTex * ecoTint, ecoBlend * 0.68);
+          // Scale down blanket woodland floor tint in open/sparse areas where few real trees stand
+          float ecoTreeDensity = uHasLitterMap > 0.5
+            ? mix(0.20, 1.0, smoothstep(0.18, 0.72, texture2D(uLitterMap, worldUv).a))
+            : 1.0;
+          col = mix(col, floorTex * ecoTint, ecoBlend * 0.68 * ecoTreeDensity);
         }
 
         // Subtle regional colour template tint (lift red clamp in warm-belt regions so Sahara/savanna stay warm)
@@ -1328,6 +1332,8 @@ export function createBiomeTerrainMaterial(
           float forestMask = uHasEcoMap > 0.5
             ? smoothstep(0.42, 0.68, rawForest + forestEdgeBreak)
             : smoothstep(0.44, 0.70, rawForest + forestEdgeBreak);
+          // Allow real trees standing on sparse forest edges to drop subtle local leaves right beneath them
+          float treeEdgeAllow = max(forestMask, smoothstep(0.10, 0.42, rawForest) * 0.55);
           float warmSuppress = 1.0 - smoothstep(0.10, 0.42, max(max(warmDesert, warmSavanna), max(warmPalm, tpMask)));
           float medSuppress = 1.0 - smoothstep(0.30, 0.78, warmMed);
           float gladeSuppress = 1.0;
@@ -1344,11 +1350,11 @@ export function createBiomeTerrainMaterial(
             }
             gladeSuppress = 1.0 - gClearLit;
           }
-          float envKeep = (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowMask) * forestMask * warmSuppress * medSuppress * gladeSuppress;
+          float envKeep = (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowMask) * treeEdgeAllow * warmSuppress * medSuppress * gladeSuppress;
           if (envKeep > 0.005) {
             vec4 lit = texture2D(uLitterMap, worldUv);
             float litA = lit.a * envKeep;
-            if (litA > 0.005 && lit.a > 0.12) {
+            if (litA > 0.005 && lit.a > 0.10) {
             float nearFloorFade = 1.0 - smoothstep(220.0, 560.0, camDist) * 0.48;
             float dithLit = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(42.0, 96.0, camDist));
             vec2 litRot = vec2(vBiomeWorldPos.x * 0.80 - vBiomeWorldPos.z * 0.60, vBiomeWorldPos.x * 0.60 + vBiomeWorldPos.z * 0.80);
@@ -1430,14 +1436,37 @@ export function createBiomeTerrainMaterial(
               litCombined = mix(litCombined, rootTex, rootMask);
             }
 
-            // Continuous yet irregular stand-wide coverage strictly inside forests with smooth feathered transition into clearings
+            // Density-honest organic leaf-drift breakup:
+            // - Open/sparse stands (low-mid lit.a): subtle irregular leaf pockets around individual trees,
+            //   with fresh green grass showing cleanly between drifts (never a flat brown carpet!).
+            // - Dense stands (high lit.a): neighboring leaf/needle drifts blend continuously together.
+            float standDensity = smoothstep(0.16, 0.78, lit.a);
+            vec2 driftWarp = vec2(
+              valueNoise2D(litRot * 0.095 + vec2(3.1, 14.7)) - 0.5,
+              valueNoise2D(vBiomeWorldPos.xz * 0.11 + vec2(21.4, 5.2)) - 0.5
+            ) * 5.2;
+            float driftMacro = fbm2Terrain((litRot + driftWarp) * 0.16 + vec2(7.3, 19.1));
+            float driftFine = valueNoise2D((vBiomeWorldPos.xz - driftWarp * 0.45) * 0.46 + vec2(11.9, 2.8));
+            float driftField = driftMacro * 0.62 + driftFine * 0.38;
+
+            // Crisp-yet-organic drift islands in sparse woods that fuse smoothly as stand density rises
+            float driftThresh = mix(0.68, 0.12, standDensity);
+            float driftSpan = mix(0.22, 0.30, standDensity);
+            float driftMask = smoothstep(driftThresh - driftSpan * 0.5, driftThresh + driftSpan * 0.5, driftField + hollowAccum * 0.14 - ridgeExpose * 0.12 + dithLit * 0.45);
+
+            // Soften warmth slightly on sparse outer drifts so lone trees blend naturally into green grass
+            vec3 sparseSoft = mix(col * vec3(0.86, 0.90, 0.78), litCombined, mix(0.62, 1.0, standDensity));
+
             float patchOpen = (sPatchA - 0.5) * 0.22 + (sPatchB - 0.5) * 0.14 + hollowAccum * 0.22 - ridgeExpose * 0.16;
-            float standMaxCov = mix(0.92, 0.66, needleShare * pineMix);
+            float standMaxCov = mix(0.88, 0.64, needleShare * pineMix);
             // Multiply noise offset by litCore so clearings & open meadows (low litA) NEVER receive stray brown litter
             float litCore = smoothstep(0.18, 0.40, lit.a);
             float litCov = smoothstep(0.16, 0.42, lit.a + patchOpen * litCore + dithLit * 0.14 * litCore);
-            float litBlend = clamp(litCov * litCore * standMaxCov, 0.0, standMaxCov) * envKeep * nearFloorFade;
-            col = mix(col, litCombined, litBlend);
+            // Keep sparse areas subtle (only patchy drifts directly under trees), full mat only in dense forest
+            float openTreeSubtle = smoothstep(0.10, 0.42, lit.a) * (1.0 - litCore) * 0.42;
+            float baseMask = max(litCov * litCore * mix(0.32, 1.0, standDensity), openTreeSubtle);
+            float litBlend = clamp(baseMask * driftMask * standMaxCov, 0.0, standMaxCov) * envKeep * nearFloorFade;
+            col = mix(col, sparseSoft, litBlend);
             litterStrength = litBlend;
             }
           }

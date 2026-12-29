@@ -622,7 +622,7 @@ export class HeightfieldWorld {
       this.palmGroundTex = null;
     }
 
-    const litter = buildTreeLitterMap(data.bakedTrees, data.sizeM, data.halfM, 256);
+    const litter = buildTreeLitterMap(data.bakedTrees, data.sizeM, data.halfM, 1024);
     if (litter.hasAny) {
       this.litterTex = new THREE.DataTexture(
         new Uint8Array(litter.rgba),
