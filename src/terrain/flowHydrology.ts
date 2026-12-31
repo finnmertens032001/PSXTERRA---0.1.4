@@ -520,6 +520,88 @@ export function extractRiverPaths(
     });
   }
 
+  // STEP 0b: Snap shared interior confluence nodes gently downhill into the true fine valley floor
+  // (keeping every reach connected at the exact same coordinate) and link dominant main-stem
+  // upstream/downstream continuations so rivers curve smoothly right across tributary junctions.
+  const incomingByNode = new Map<number, RawReach[]>();
+  const outgoingByNode = new Map<number, RawReach[]>();
+  for (const r of reaches) {
+    let inc = incomingByNode.get(r.endKey);
+    if (!inc) {
+      inc = [];
+      incomingByNode.set(r.endKey, inc);
+    }
+    inc.push(r);
+    let out = outgoingByNode.get(r.startKey);
+    if (!out) {
+      out = [];
+      outgoingByNode.set(r.startKey, out);
+    }
+    out.push(r);
+  }
+
+  const startNeighborByReach = new Map<number, { x: number; z: number }>();
+  const endNeighborByReach = new Map<number, { x: number; z: number }>();
+
+  const jSnapR = Math.min(analysis.cellSizeM * 0.45, 75);
+  const jSnapStep = Math.max(12, jSnapR / 3);
+  for (const [nodeKey, incList] of incomingByNode) {
+    const outList = outgoingByNode.get(nodeKey);
+    if (!outList || outList.length === 0) continue;
+
+    // Snap shared interior junction node to the lowest point in a small local disc
+    const refPt = outList[0].rawPts[0];
+    if (Math.abs(refPt.x) < halfInner - jSnapR && Math.abs(refPt.z) < halfInner - jSnapR) {
+      const h0 = sampleScaledElev(refPt.x, refPt.z);
+      let bestX = refPt.x;
+      let bestZ = refPt.z;
+      let bestScore = h0;
+      for (let dz = -jSnapR; dz <= jSnapR; dz += jSnapStep) {
+        for (let dx = -jSnapR; dx <= jSnapR; dx += jSnapStep) {
+          const d = Math.hypot(dx, dz);
+          if (d < 1e-3 || d > jSnapR) continue;
+          const sh = sampleScaledElev(refPt.x + dx, refPt.z + dz);
+          const score = sh + (d / jSnapR) * 0.8;
+          if (score < bestScore) {
+            bestScore = score;
+            bestX = refPt.x + dx;
+            bestZ = refPt.z + dz;
+          }
+        }
+      }
+      if (bestX !== refPt.x || bestZ !== refPt.z) {
+        for (const r of incList) {
+          r.rawPts[r.rawPts.length - 1].x = bestX;
+          r.rawPts[r.rawPts.length - 1].z = bestZ;
+        }
+        for (const r of outList) {
+          r.rawPts[0].x = bestX;
+          r.rawPts[0].z = bestZ;
+        }
+      }
+    }
+
+    // Link dominant incoming main stem to outgoing reach for seamless C1 tangent continuity
+    let mainIn = incList[0];
+    let bestAcc = -1;
+    for (const r of incList) {
+      const prevNode = r.nodes[Math.max(0, r.nodes.length - 2)];
+      const acc = analysis.accumCells[prevNode];
+      if (acc > bestAcc) {
+        bestAcc = acc;
+        mainIn = r;
+      }
+    }
+    const mainOut = outList[0];
+    if (mainIn.rawPts.length >= 2 && mainOut.rawPts.length >= 2) {
+      endNeighborByReach.set(mainIn.id, { x: mainOut.rawPts[1].x, z: mainOut.rawPts[1].z });
+      startNeighborByReach.set(mainOut.id, {
+        x: mainIn.rawPts[mainIn.rawPts.length - 2].x,
+        z: mainIn.rawPts[mainIn.rawPts.length - 2].z,
+      });
+    }
+  }
+
   // STEP 1: Finalize all XZ paths first (valley-guarded meandering -> spline -> bend radius).
   // Reject any lateral displacement that pushes a river up a valley side or across a ridge.
   const finalizeReachPath = (r: RawReach, allowMeander: boolean): void => {
@@ -575,7 +657,18 @@ export function extractRiverPaths(
       pts = displaced;
     }
 
-    const smoothedXz = smoothRiverPath(pts, allowMeander ? 2.5 : 1.5, sampleScaledElev);
+    const cellM = analysis.cellSizeM;
+    const smoothedXz = smoothRiverPath(pts, allowMeander ? 2.8 : 2.2, sampleScaledElev, {
+      valleyFollowMode: true,
+      sourceCellSizeM: cellM,
+      coarseSmoothPasses: allowMeander ? 3 : 2,
+      thalwegSearchM: clamp(cellM * 1.15, 45, 240),
+      innerHalfM: halfInner,
+      minSpacingM: 14,
+      maxSpacingM: 85,
+      startNeighbor: startNeighborByReach.get(r.id),
+      endNeighbor: endNeighborByReach.get(r.id),
+    });
 
     // STEP 2: Sample terrain along the finalized XZ path at center and both banks every <= 8 m.
     // Water level = lowest of these minus 0.4 m. Rapid subdivision avoids flat shelves on steep drops.

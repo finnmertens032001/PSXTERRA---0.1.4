@@ -248,8 +248,15 @@ export function computeUserRiverPath(
     });
   }
 
-  // 1. Finalize XZ path first (valley-guarded smoothing)
-  const smoothedXz = smoothRiverPath(pts, 2.5, sampleScaled);
+  // 1. Finalize XZ path first (coarse D8 corner dissolution + valley-following smoothing)
+  const smoothedXz = smoothRiverPath(pts, 2.5, sampleScaled, {
+    valleyFollowMode: true,
+    sourceCellSizeM: analysis.cellSizeM,
+    coarseSmoothPasses: 2,
+    thalwegSearchM: clamp(analysis.cellSizeM * 0.65, 25, 140),
+    minSpacingM: 14,
+    maxSpacingM: 85,
+  });
 
   // 2. Sample terrain along final path at center and both banks every <= 8 m (waterY = min - 0.4 m)
   const profiled = sampleRiverProfile(smoothedXz, sampleScaled, MIN_VISIBLE_RIVER_WIDTH_M, halfInner, 8);
@@ -458,7 +465,14 @@ export function computeFillLake(
     if (pts.length >= 2) {
       const sampleScaled = (wx: number, wz: number) =>
         transformElevWithSliders(sampleAnalysisElev(analysis, wx, wz), minElev, maxElev, sliders);
-      const outSmooth = smoothRiverPath(pts, 2.5, sampleScaled);
+      const outSmooth = smoothRiverPath(pts, 2.5, sampleScaled, {
+        valleyFollowMode: true,
+        sourceCellSizeM: analysis.cellSizeM,
+        coarseSmoothPasses: 2,
+        thalwegSearchM: clamp(analysis.cellSizeM * 0.85, 30, 180),
+        minSpacingM: 14,
+        maxSpacingM: 85,
+      });
       const outProf = sampleRiverProfile(outSmooth, sampleScaled, MIN_VISIBLE_RIVER_WIDTH_M, Infinity, 8);
       const outPts = outProf.points;
       if (outPts.length > 0) {

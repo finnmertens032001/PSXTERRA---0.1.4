@@ -542,4 +542,87 @@ describe('heightmap-only map pipeline & automatic hydrology', () => {
     expect(regen.rivers.some((r) => r.id === victimId)).toBe(false);
     expect(regen.rivers.length).toBe(prevRes.rivers.length - 1);
   });
+
+  it('dissolves blocky D8 45/90-degree bends into smooth curves hugging the mountain valley floor', () => {
+    // Steep mountain valley with a smoothly curving trough offset from the jagged 183 m D8 grid trace
+    const valleyCenterX = (wz: number) => Math.sin(wz * 0.0014) * 280;
+    const sampleMountain = (wx: number, wz: number) => {
+      const dist = Math.abs(wx - valleyCenterX(wz));
+      // Steep V-valley walls rising 32 m per 100 m sideways, dropping gently downhill along +Z
+      return 1200 - wz * 0.04 + dist * 0.32;
+    };
+
+    // Coarse 183 m D8 staircase with sharp 45° and 90° turns crossing the curving valley
+    const cell = 183;
+    const rawD8 = [
+      { x: 0, z: -6 * cell },
+      { x: 0, z: -5 * cell },
+      { x: 0, z: -4 * cell },
+      { x: 0, z: -3 * cell },
+      { x: cell, z: -2 * cell },
+      { x: 2 * cell, z: -cell },
+      { x: 2 * cell, z: 0 },
+      { x: 2 * cell, z: cell },
+      { x: cell, z: 2 * cell },
+      { x: 0, z: 3 * cell },
+      { x: 0, z: 4 * cell },
+      { x: -cell, z: 5 * cell },
+      { x: -cell, z: 6 * cell },
+    ].map((p) => ({
+      x: p.x,
+      z: p.z,
+      y: sampleMountain(p.x, p.z) - 0.4,
+      widthM: 60,
+      depthM: 2.8,
+      speed: 2.0,
+      slope: 0.04,
+    }));
+
+    const maxTurnDeg = (pts: ReadonlyArray<{ x: number; z: number }>) => {
+      let worst = 0;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const ax = pts[i].x - pts[i - 1].x;
+        const az = pts[i].z - pts[i - 1].z;
+        const bx = pts[i + 1].x - pts[i].x;
+        const bz = pts[i + 1].z - pts[i].z;
+        const la = Math.hypot(ax, az);
+        const lb = Math.hypot(bx, bz);
+        if (la < 1e-3 || lb < 1e-3) continue;
+        const cosA = Math.max(-1, Math.min(1, (ax * bx + az * bz) / (la * lb)));
+        const deg = (Math.acos(cosA) * 180) / Math.PI;
+        if (deg > worst) worst = deg;
+      }
+      return worst;
+    };
+
+    const avgValleyOffset = (pts: ReadonlyArray<{ x: number; z: number }>) => {
+      let sum = 0;
+      for (let i = 1; i < pts.length - 1; i++) {
+        sum += Math.abs(pts[i].x - valleyCenterX(pts[i].z));
+      }
+      return sum / Math.max(1, pts.length - 2);
+    };
+
+    const rawMaxTurn = maxTurnDeg(rawD8);
+    expect(rawMaxTurn).toBeGreaterThanOrEqual(44);
+
+    const smoothed = smoothRiverPath(rawD8, 2.8, sampleMountain, {
+      valleyFollowMode: true,
+      sourceCellSizeM: cell,
+      coarseSmoothPasses: 3,
+      thalwegSearchM: cell * 1.15,
+      minSpacingM: 14,
+      maxSpacingM: 85,
+    });
+
+    const smoothMaxTurn = maxTurnDeg(smoothed);
+    expect(smoothMaxTurn).toBeLessThan(18);
+    // River must pull noticeably closer to the actual lowland trough than the coarse D8 staircase
+    expect(avgValleyOffset(smoothed)).toBeLessThan(avgValleyOffset(rawD8));
+    // Endpoints pinned identically
+    expect(smoothed[0].x).toBeCloseTo(rawD8[0].x, 3);
+    expect(smoothed[0].z).toBeCloseTo(rawD8[0].z, 3);
+    expect(smoothed[smoothed.length - 1].x).toBeCloseTo(rawD8[rawD8.length - 1].x, 3);
+    expect(smoothed[smoothed.length - 1].z).toBeCloseTo(rawD8[rawD8.length - 1].z, 3);
+  });
 });
