@@ -7,6 +7,7 @@
 
 import { clamp, lerp, smoothstep } from '../../core/math';
 import { hash1D, hash2D } from '../../core/noise';
+import type { AtmosphereState } from '../atmosphere';
 import type { TwilightCloudShapeWeights } from './twilightProfiles';
 
 export type CloudKind =
@@ -437,8 +438,10 @@ export function resolveCloudRegime(
   latDeg: number,
   hourLocal: number,
   twilightShapes?: TwilightCloudShapeWeights,
+  atmosphere?: AtmosphereState,
 ): CloudRegime {
-  const cov = clamp(baseCoverage + (twilightShapes?.coverageBias ?? 0) * (1 - smoothstep(0.65, 0.95, baseCoverage)), 0, 1);
+  const covBase = atmosphere ? atmosphere.cloudCoverage : baseCoverage;
+  const cov = clamp(covBase + (twilightShapes?.coverageBias ?? 0) * (1 - smoothstep(0.65, 0.95, covBase)), 0, 1);
   // Hemisphere-aware season phase (0 = winter solstice, 0.5 = summer solstice)
   const rawPhase = ((dayOfYear - 355 + 365) % 365) / 365;
   const seasonPhase = latDeg < 0 ? (rawPhase + 0.5) % 1 : rawPhase;
@@ -455,13 +458,37 @@ export function resolveCloudRegime(
   const afternoonConvect =
     smoothstep(9.5, 14.5, h) * (1 - smoothstep(17.5, 22.0, h));
 
-  const stormFactor =
-    smoothstep(0.56, 0.90, cov) * (0.45 + warmth * 0.35 + afternoonConvect * 0.35);
-
   const stratoBarGain = twilightShapes ? 0.85 + twilightShapes.stratoBars * 0.45 : 1.0;
   const mackerelGain = twilightShapes ? 0.80 + twilightShapes.mackerelLayer * 0.55 : 1.0;
   const cirrusGain = twilightShapes ? 0.78 + twilightShapes.sweepingCirrus * 0.52 : 1.0;
   const towerGain = twilightShapes ? twilightShapes.towerBoost : 1.0;
+
+  if (atmosphere) {
+    const L = atmosphere.layers;
+    const stormFactor = clamp(Math.max(atmosphere.stormPotential, L.cumulonimbus * 1.05), 0, 1);
+    return {
+      seasonPhase,
+      warmth,
+      clearSkyFactor,
+      stormFactor,
+      weights: {
+        stratus: clamp(Math.max(L.stratus, L.nimbostratus * 0.85), 0, 1),
+        stratocumulus: clamp(Math.max(L.stratocumulus, L.nimbostratus * 0.9) * stratoBarGain, 0, 1),
+        cumulus: clamp(L.cumulus, 0, 1),
+        cumulus_tower: clamp(
+          (L.cumulus * (0.28 + atmosphere.instability * 0.72) + L.cumulonimbus * 0.55) * towerGain,
+          0,
+          1,
+        ),
+        altocumulus: clamp(L.altocumulus * mackerelGain, 0, 1),
+        cirrus: clamp(L.cirrus * cirrusGain, 0, 1),
+        cumulonimbus: clamp(L.cumulonimbus * 1.15 + stormFactor * 0.2, 0, 1),
+      },
+    };
+  }
+
+  const stormFactor =
+    smoothstep(0.56, 0.90, cov) * (0.45 + warmth * 0.35 + afternoonConvect * 0.35);
 
   const stratusWeight = clamp(
     cov * (0.28 + morningFog * 0.72 + (1 - warmth) * 0.32 + (twilightShapes?.lenticularVeil ?? 0) * 0.22) - clearSkyFactor * 0.35,
@@ -977,6 +1004,36 @@ export function createCloudSimulation(layout: WorldCloudLayout, seed = 4111): Cl
  * - Upper-level wind-shear tilt computed from top-vs-base wind difference
  * - Natural respawn in moist convergence zones after dissipation/absorption
  */
+function sampleAtmosphereLayerWind(
+  winds: AtmosphereState['winds'],
+  altM: number,
+): LayerWindVec {
+  // Smoothly interpolate between surface (~0m), low (~1.4km), mid (~4.2km), high (~8.5km) winds
+  // Scaled into the 36 km sky advection speed range (~3.4x physical m/s for crisp visual drift)
+  const scale = 3.4;
+  let vx: number;
+  let vz: number;
+  if (altM < 1400) {
+    const t = clamp(altM / 1400, 0, 1);
+    vx = lerp(winds.surface.vx, winds.low.vx, t) * scale;
+    vz = lerp(winds.surface.vz, winds.low.vz, t) * scale;
+  } else if (altM < 4200) {
+    const t = clamp((altM - 1400) / 2800, 0, 1);
+    vx = lerp(winds.low.vx, winds.mid.vx, t) * scale;
+    vz = lerp(winds.low.vz, winds.mid.vz, t) * scale;
+  } else {
+    const t = clamp((altM - 4200) / 4300, 0, 1);
+    vx = lerp(winds.mid.vx, winds.high.vx, t) * scale;
+    vz = lerp(winds.mid.vz, winds.high.vz, t) * scale;
+  }
+  return {
+    vx,
+    vz,
+    speed: Math.hypot(vx, vz),
+    veerRad: 0,
+  };
+}
+
 export function stepCloudSimulation(
   sim: CloudSimState,
   anchors: ReadonlyArray<WorldCloudAnchor>,
@@ -986,8 +1043,9 @@ export function stepCloudSimulation(
   coverage: number,
   regime?: CloudRegime,
   domainM = CLOUD_DOMAIN_M,
+  layerWinds?: AtmosphereState['winds'],
 ): void {
-  const safeDt = clamp(dt, 0, 2.0);
+  const safeDt = clamp(dt, 0, 4.0);
   if (safeDt <= 0) return;
 
   sim.simTimeSec += safeDt;
@@ -1039,9 +1097,15 @@ export function stepCloudSimulation(
     }
 
     const midAlt = (b.baseY + b.topY) * 0.5;
-    const baseWind = evaluateLayerWindVec(baseWindX, baseWindZ, b.baseY, t);
-    const midWind = evaluateLayerWindVec(baseWindX, baseWindZ, midAlt, t);
-    const topWind = evaluateLayerWindVec(baseWindX, baseWindZ, b.topY, t);
+    const baseWind = layerWinds
+      ? sampleAtmosphereLayerWind(layerWinds, b.baseY)
+      : evaluateLayerWindVec(baseWindX, baseWindZ, b.baseY, t);
+    const midWind = layerWinds
+      ? sampleAtmosphereLayerWind(layerWinds, midAlt)
+      : evaluateLayerWindVec(baseWindX, baseWindZ, midAlt, t);
+    const topWind = layerWinds
+      ? sampleAtmosphereLayerWind(layerWinds, b.topY)
+      : evaluateLayerWindVec(baseWindX, baseWindZ, b.topY, t);
 
     // Subtle turbulent cross-wind curl unique to each cloud so neighbors gently converge & collide
     const turbPhase = t * 0.018 + b.id * 1.73;
@@ -1362,4 +1426,60 @@ export function evaluateCloudImmersion(
     insideKind,
     verticalPos01,
   };
+}
+
+/**
+ * Samples live overhead cloud optical density in [0..1] above world coordinate (wx, wz)
+ * so sunlight subtly dims as thick cumulus/stratus/storm clouds drift overhead.
+ * Thin high cirrus is intentionally low weight so fair-weather skies stay crisp & bright.
+ */
+export function sampleOverheadCloudDensity(
+  sim: CloudSimState,
+  anchors: ReadonlyArray<WorldCloudAnchor>,
+  wx: number,
+  wz: number,
+  regime: CloudRegime,
+  domainM = CLOUD_DOMAIN_M,
+): number {
+  const half = domainM * 0.5;
+  let opticalSum = 0;
+
+  for (let i = 0; i < sim.bodies.length; i++) {
+    const b = sim.bodies[i];
+    if (!b.active || b.lifeScale <= 0.05) continue;
+    const a = anchors[b.anchorIdx];
+    if (!a || regime.weights[b.kind] < a.appearThreshold) continue;
+    if (b.kind === 'cirrus') continue;
+
+    let dx = b.x - wx;
+    let dz = b.z - wz;
+    if (dx > half) dx -= domainM;
+    else if (dx < -half) dx += domainM;
+    if (dz > half) dz -= domainM;
+    else if (dz < -half) dz += domainM;
+
+    const rEff = b.radiusM * Math.max(a.stretchX, a.stretchZ) * clamp(b.lifeScale, 0.2, 1.2) * 1.15;
+    if (Math.abs(dx) > rEff || Math.abs(dz) > rEff) continue;
+
+    const distSq = dx * dx + dz * dz;
+    if (distSq > rEff * rEff) continue;
+
+    const falloff = 1 - smoothstep(rEff * 0.25, rEff, Math.sqrt(distSq));
+    const thickness =
+      b.kind === 'cumulonimbus'
+        ? 0.92
+        : b.kind === 'cumulus_tower'
+          ? 0.72
+          : b.kind === 'stratocumulus'
+            ? 0.54
+            : b.kind === 'stratus'
+              ? 0.42
+              : b.kind === 'altocumulus'
+                ? 0.24
+                : 0.48;
+    opticalSum += falloff * thickness * clamp(b.lifeScale, 0, 1);
+    if (opticalSum >= 1.0) return 1.0;
+  }
+
+  return clamp(opticalSum, 0, 1);
 }

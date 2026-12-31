@@ -20,6 +20,7 @@ import {
   type TwilightCloudStyle,
 } from './sky/twilightProfiles';
 import { computeNightLighting, lerpHex } from './nightLighting';
+import type { AtmosphereState } from './atmosphere';
 import type { WeatherState } from './weather';
 import { clamp, smoothstep } from '../core/math';
 
@@ -108,6 +109,23 @@ export class SkySystem {
     return this.clouds.getImmersionState();
   }
 
+  preSimulateClouds(
+    atmosphere: AtmosphereState,
+    dayOfYear: number,
+    latDeg: number,
+    hourLocal: number,
+  ): void {
+    this.clouds.preSimulate(atmosphere, dayOfYear, latDeg, hourLocal);
+  }
+
+  sampleOverheadCloudDensity(wx: number, wz: number): number {
+    return this.clouds.sampleOverheadCloudDensity(wx, wz);
+  }
+
+  getCloudStats(): { activeClouds: number; totalMerges: number; simTimeSec: number; activePuffs: number } {
+    return this.clouds.getSimStats();
+  }
+
   update(
     dt: number,
     elapsed: number,
@@ -122,6 +140,8 @@ export class SkySystem {
     hourLocal = 10.5,
     cameraQuat?: THREE.Quaternion,
     lonDeg = 25,
+    date?: Date,
+    atmosphere?: AtmosphereState,
   ): void {
     this.group.position.copy(cameraPos);
     this.sunDir.set(cel.sunDir.x, cel.sunDir.y, cel.sunDir.z);
@@ -207,7 +227,15 @@ export class SkySystem {
       sunDiskScale: twilight.sunDiskScale,
       antiSolarStrength: twilight.antiSolarStrength,
     });
-    this.stars.update(elapsed, cel.nightFactor, cfg.ENABLE_STARS, cfg.ENABLE_MILKY_WAY, nl.moonGlow);
+    const effDate = date ?? new Date(Date.UTC(new Date().getUTCFullYear(), 0, Math.max(1, dayOfYear)));
+    this.stars.update(elapsed, cel.nightFactor, cfg.ENABLE_STARS, cfg.ENABLE_MILKY_WAY, nl.moonGlow, {
+      latDeg,
+      lonDeg,
+      date: effDate,
+      hourLocal,
+      sunDir: cel.sunDir,
+      overcastAmt,
+    });
     this.clouds.update(
       dt,
       cfg.ENABLE_CLOUDS,
@@ -222,6 +250,7 @@ export class SkySystem {
       cameraQuat,
       effHorizon,
       twilight,
+      atmosphere,
     );
   }
 

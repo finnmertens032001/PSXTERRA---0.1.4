@@ -34,10 +34,17 @@ import {
 import type { MapWorkerRequest, MapWorkerResponse } from '../terrain/mapWorker';
 import { computeBiomeSeed, estimateTreeLineM } from '../world/biomeEcology';
 import {
+  dominantClimateKind,
+  estimateClimateWeights,
   lookupClimateWeights,
   NEEDLELEAVED_TEMPERATE_THRESHOLD,
   setActiveNeedleleavedShare,
 } from '../world/climate';
+import {
+  AtmosphereSimulation,
+  formatCompassBearing,
+  type AtmosphereState,
+} from '../world/atmosphere';
 import { resolveMapSnowConfig, type SnowMode } from '../world/snowZones';
 import backdropUrl from '../assets/images/aqua_menu_backdrop_1798288813444.jpg';
 import { createAqAccordion, type AqAccordionHandle } from './accordion';
@@ -101,6 +108,11 @@ export class MapGeneratorScreen {
   private readonly lakeCtrls: SliderControl[] = [];
   private readonly snowModeButtons = new Map<SnowMode, HTMLButtonElement>();
   private readonly snowCtrl: SliderControl;
+  private readonly cloudPreviewBtn: HTMLButtonElement;
+  private readonly cloudPreviewChk: HTMLInputElement;
+  private readonly recalcWeatherOverlayBtn: HTMLButtonElement;
+  private readonly recalcWeatherPanelBtn: HTMLButtonElement;
+  private readonly weatherSummaryEl: HTMLElement;
   private readonly startBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
 
@@ -140,6 +152,9 @@ export class MapGeneratorScreen {
   private editMetas: UserEditMeta[] = [];
   private activeTool: MapEditorTool = 'select';
   private viewMode: MapViewMode = 'relief';
+  private cloudPreviewEnabled = false;
+  private atmosphereSeed = (Date.now() ^ 0x5f3759df) >>> 0;
+  private previewAtmosphere: AtmosphereState | null = null;
   private draftCount = 0;
   private busy = false;
   private abortCtrl: AbortController | null = null;
@@ -448,6 +463,28 @@ export class MapGeneratorScreen {
     this.previewTimingEl.className =
       'hidden aq-hud-chip pointer-events-none absolute bottom-1.5 right-1.5 z-10 max-w-[calc(100%-40px)] truncate px-1.5 py-0.5 text-[9px]';
     view3dFrame.appendChild(this.previewTimingEl);
+
+    const map3dOverlay = document.createElement('div');
+    map3dOverlay.className = 'pointer-events-auto absolute left-1.5 top-1.5 z-10 flex items-center gap-1';
+
+    this.cloudPreviewBtn = createAqButton('Cloud Preview', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'cloud',
+      title: 'Toggle live simulated 3D clouds & weather preview over terrain',
+      onClick: () => this.toggleCloudPreview(),
+    });
+    this.recalcWeatherOverlayBtn = createAqButton('Recalculate', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'undo',
+      title: 'Roll a new random weather & cloud simulation calculation',
+      onClick: () => this.recalculateAtmosphere(true, true),
+    });
+    this.cloudPreviewBtn.disabled = true;
+    this.recalcWeatherOverlayBtn.disabled = true;
+    map3dOverlay.append(this.cloudPreviewBtn, this.recalcWeatherOverlayBtn);
+    view3dFrame.appendChild(map3dOverlay);
 
     previewWrap.append(editorFrame, view3dFrame);
 
@@ -943,6 +980,48 @@ export class MapGeneratorScreen {
       body: snowBody,
     });
 
+    // ── Section: Weather & Clouds ──
+    const weatherBody = document.createElement('div');
+    weatherBody.className = 'flex flex-col gap-1.5';
+
+    const cloudToggleRow = document.createElement('label');
+    cloudToggleRow.className = 'aq-well flex cursor-pointer items-center justify-between gap-2 px-2 py-1.5';
+    const cloudToggleLbl = document.createElement('span');
+    cloudToggleLbl.className = 'aq-ink-label text-[10px] font-semibold uppercase tracking-[0.05em]';
+    cloudToggleLbl.textContent = '3D Cloud Preview';
+    this.cloudPreviewChk = document.createElement('input');
+    this.cloudPreviewChk.type = 'checkbox';
+    this.cloudPreviewChk.className = 'aq-checkbox';
+    this.cloudPreviewChk.checked = false;
+    this.cloudPreviewChk.disabled = true;
+    this.cloudPreviewChk.addEventListener('change', () => {
+      this.setCloudPreviewEnabled(this.cloudPreviewChk.checked);
+    });
+    cloudToggleRow.append(cloudToggleLbl, this.cloudPreviewChk);
+    weatherBody.appendChild(cloudToggleRow);
+
+    this.recalcWeatherPanelBtn = createAqButton('Recalculate Weather', {
+      variant: 'silver',
+      size: 'sm',
+      icon: 'undo',
+      extraClass: 'w-full justify-center',
+      title: 'Run a fresh random atmospheric & cloud simulation for this map',
+      onClick: () => this.recalculateAtmosphere(true, true),
+    });
+    this.recalcWeatherPanelBtn.disabled = true;
+    weatherBody.appendChild(this.recalcWeatherPanelBtn);
+
+    this.weatherSummaryEl = document.createElement('div');
+    this.weatherSummaryEl.className = 'aq-well flex flex-col gap-0.5 px-2 py-1.5 text-[10px] leading-snug aq-ink-muted';
+    this.weatherSummaryEl.textContent = 'Load an area to calculate initial weather and clouds.';
+    weatherBody.appendChild(this.weatherSummaryEl);
+
+    this.accordion.addSection({
+      id: 'weather',
+      title: 'Weather & Clouds',
+      body: weatherBody,
+    });
+
     scrollWrap.appendChild(this.accordion.element);
     right.appendChild(scrollWrap);
     this.syncSnowControls();
@@ -1218,6 +1297,16 @@ export class MapGeneratorScreen {
           ? `Auto ${Math.round(snowCfg.baseSnowLineM)}m`
           : `Custom ${Math.round(this.sliders.snowLineM)}m`,
     );
+
+    if (this.previewAtmosphere) {
+      const a = this.previewAtmosphere;
+      this.accordion.setSummary(
+        'weather',
+        `${a.regimeLabel} · ${Math.round(a.cloudCoverage * 100)}%`,
+      );
+    } else {
+      this.accordion.setSummary('weather', this.cloudPreviewEnabled ? 'On' : 'Pending');
+    }
   }
 
   private getSelectionCount(): number {
@@ -2015,6 +2104,7 @@ export class MapGeneratorScreen {
       this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       this.editor2d?.setComputedWater(res.preview.rivers, res.preview.lakes ?? [], this.editMetas);
       this.syncOceanStatus();
+      this.recalculateAtmosphere(false, false);
       this.updateAccordionSummaries();
       this.setTool('select');
       this.renderInspector();
@@ -2044,7 +2134,16 @@ export class MapGeneratorScreen {
             this.setProgress(true, m.frac, m.stage);
           } else if (m.type === 'full') {
             cleanup();
-            resolve(m.data);
+            const fullData: GeneratedMapData = {
+              ...m.data,
+              ...(this.previewAtmosphere
+                ? {
+                    atmosphereSeed: this.atmosphereSeed,
+                    initialAtmosphere: this.previewAtmosphere,
+                  }
+                : {}),
+            };
+            resolve(fullData);
           } else if (m.type === 'error') {
             cleanup();
             reject(new Error(m.error));
@@ -2178,6 +2277,108 @@ export class MapGeneratorScreen {
     this.editor2d?.setSnowConfig(cfg);
   }
 
+  private getCurrentDayOfYear(): number {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), 0, 0);
+    return Math.max(1, Math.min(365, Math.floor((now.getTime() - start.getTime()) / 86_400_000)));
+  }
+
+  private toggleCloudPreview(): void {
+    this.setCloudPreviewEnabled(!this.cloudPreviewEnabled);
+  }
+
+  private setCloudPreviewEnabled(enabled: boolean): void {
+    this.cloudPreviewEnabled = enabled;
+    if (this.cloudPreviewChk) this.cloudPreviewChk.checked = enabled;
+    setAqButtonVariant(this.cloudPreviewBtn, enabled ? 'seafoam' : 'silver');
+    if (enabled && this.areaReady && !this.previewAtmosphere) {
+      this.recalculateAtmosphere(false, false);
+      return;
+    }
+    this.preview?.setCloudPreview(enabled, this.previewAtmosphere);
+    this.updateAccordionSummaries();
+  }
+
+  private recalculateAtmosphere(newSeed: boolean, autoEnablePreview: boolean): void {
+    if (!this.areaReady || !this.lastPreview) return;
+    if (newSeed) {
+      this.atmosphereSeed = ((Math.random() * 0xffffffff) ^ Date.now()) >>> 0;
+      if (this.atmosphereSeed === 0) this.atmosphereSeed = 4111;
+    }
+    const climate = dominantClimateKind(estimateClimateWeights(this.currentLat, this.currentLon, 0.25));
+    const snowCfg = this.getSnowPreviewConfig();
+    const meanElevM = (this.lastPreview.minElev + this.lastPreview.maxElev) * 0.5;
+    const sim = new AtmosphereSimulation(this.atmosphereSeed);
+    this.previewAtmosphere = sim.initializeAndPreSimulate({
+      seed: this.atmosphereSeed,
+      climate,
+      latDeg: this.currentLat,
+      lonDeg: this.currentLon,
+      meanElevM,
+      minElevM: this.lastPreview.minElev,
+      maxElevM: this.lastPreview.maxElev,
+      dayOfYear: this.getCurrentDayOfYear(),
+      startHour: CONFIG.DEFAULT_START_HOUR,
+      snowEnabled: snowCfg.enabled,
+      baseSnowLineM: snowCfg.baseSnowLineM,
+    });
+
+    this.cloudPreviewBtn.disabled = false;
+    this.cloudPreviewChk.disabled = false;
+    this.recalcWeatherOverlayBtn.disabled = false;
+    this.recalcWeatherPanelBtn.disabled = false;
+
+    if (autoEnablePreview && !this.cloudPreviewEnabled) {
+      this.cloudPreviewEnabled = true;
+      this.cloudPreviewChk.checked = true;
+      setAqButtonVariant(this.cloudPreviewBtn, 'seafoam');
+    }
+    this.renderWeatherSummary();
+    this.preview?.setCloudPreview(this.cloudPreviewEnabled, this.previewAtmosphere);
+    this.updateAccordionSummaries();
+  }
+
+  private renderWeatherSummary(): void {
+    const a = this.previewAtmosphere;
+    if (!a) {
+      this.weatherSummaryEl.textContent = 'Load an area to calculate initial weather and clouds.';
+      return;
+    }
+    const trendArrow = a.pressureTrend === 'rising' ? '↑' : a.pressureTrend === 'falling' ? '↓' : '→';
+    const visKm = (a.visibilityM / 1000).toFixed(a.visibilityM < 3000 ? 1 : 0);
+    const activeLayers: string[] = [];
+    if (a.layers.stratus > 0.12) activeLayers.push(`St ${Math.round(a.layers.stratus * 100)}%`);
+    if (a.layers.stratocumulus > 0.12) activeLayers.push(`Sc ${Math.round(a.layers.stratocumulus * 100)}%`);
+    if (a.layers.cumulus > 0.12) activeLayers.push(`Cu ${Math.round(a.layers.cumulus * 100)}%`);
+    if (a.layers.altocumulus > 0.12) activeLayers.push(`Ac ${Math.round(a.layers.altocumulus * 100)}%`);
+    if (a.layers.cirrus > 0.12) activeLayers.push(`Ci ${Math.round(a.layers.cirrus * 100)}%`);
+    if (a.layers.nimbostratus > 0.12) activeLayers.push(`Ns ${Math.round(a.layers.nimbostratus * 100)}%`);
+    if (a.layers.cumulonimbus > 0.12) activeLayers.push(`Cb ${Math.round(a.layers.cumulonimbus * 100)}%`);
+
+    this.weatherSummaryEl.innerHTML = '';
+    const addRow = (k: string, v: string, highlight = false) => {
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-2';
+      const kl = document.createElement('span');
+      kl.className = 'aq-ink-muted';
+      kl.textContent = k;
+      const vl = document.createElement('span');
+      vl.className = highlight ? 'aq-readout font-bold' : 'aq-ink-strong font-semibold text-right';
+      vl.textContent = v;
+      row.append(kl, vl);
+      this.weatherSummaryEl.appendChild(row);
+    };
+    addRow('Conditions', a.regimeLabel, true);
+    addRow('Front', a.frontLabel);
+    addRow('Temp', `${a.temperatureC.toFixed(1)}°C (base ${a.cloudBaseTempC.toFixed(0)}°C)`);
+    addRow('Humidity', `${Math.round(a.humidity * 100)}%`);
+    addRow('Pressure', `${Math.round(a.pressureHpa)} hPa ${trendArrow}`);
+    addRow('Wind', `${a.winds.surface.speedMps.toFixed(1)} m/s ${formatCompassBearing(a.winds.surface.bearingDeg)}`);
+    addRow('Cover / Vis', `${Math.round(a.cloudCoverage * 100)}% · ${visKm} km`);
+    if (a.mistFactor > 0.08) addRow('Mist', `${Math.round(a.mistFactor * 100)}%`);
+    addRow('Layers', activeLayers.length > 0 ? activeLayers.join(' · ') : 'Clear');
+  }
+
   /**
    * Populates the generator with a selection coming from the Earth Region Selector.
    * Preserves all existing generator sliders, settings, and manual 1–15 km control.
@@ -2224,6 +2425,7 @@ export class MapGeneratorScreen {
         );
       }
       this.preview.setViewMode(this.viewMode, this.currentLat, treeLineM, this.currentLon);
+      this.preview.setCloudPreview(this.cloudPreviewEnabled, this.previewAtmosphere);
     }
     if (!this.editor2d) {
       this.editor2d = new MapEditor2D(this.editor2dHost, {

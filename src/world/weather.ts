@@ -9,6 +9,18 @@
 import { clamp, lerp, smoothstep } from '../core/math';
 import { fbm2D } from '../core/noise';
 import type { ClimateKind } from './climate';
+import {
+  AtmosphereSimulation,
+  type AtmosphereInitParams,
+  type AtmosphereState,
+} from './atmosphere';
+
+export interface WeatherEnvInput {
+  dayOfYear?: number;
+  hourLocal?: number;
+  playerElevM?: number;
+  latDeg?: number;
+}
 
 export type WeatherMode =
   | 'auto'
@@ -259,7 +271,6 @@ export class WeatherSystem {
   private mode: WeatherMode = 'auto';
   private climateKind: ClimateKind = 'temperate';
   private autoKind: ActiveWeatherKind = 'clear';
-  private autoTimerS = 660;
   private intensityTarget = 0.72;
   private strikeTimerS = 8.0;
   private flashTimer = 0;
@@ -268,7 +279,7 @@ export class WeatherSystem {
   private flashPeak = 1.0;
   private pendingAudio: PendingStrikeAudio[] = [];
   private rngState = 1337;
-  private windAngleOffset = 0;
+  private readonly atmosphere = new AtmosphereSimulation();
   private state: WeatherState;
 
   constructor(defaultCoverage = 0.4) {
@@ -318,10 +329,89 @@ export class WeatherSystem {
     this.rngState = raw === 0 ? 1337 : raw;
   }
 
-  /** Resets the dynamic auto-weather cycle for a newly loaded map while keeping the current mode. */
+  private syncStateFromAtmosphere(atmo: AtmosphereState, climate: ClimateKind): void {
+    const derivedKind = this.deriveKindFromAtmosphere(atmo);
+    this.autoKind = derivedKind;
+
+    this.state.windDirX = atmo.winds.surface.dirX;
+    this.state.windDirZ = atmo.winds.surface.dirZ;
+    this.state.windSpeed = atmo.winds.surface.speedNorm;
+    this.state.gust = atmo.gust;
+    this.state.cloudCoverage = atmo.cloudCoverage;
+
+    if (this.mode === 'auto') {
+      this.state.activeKind = derivedKind;
+      const snowPhase = climate === 'hotDesert' ? 0 : atmo.snowFraction;
+      const liquidShare = 1 - snowPhase * 0.85;
+      this.state.rainIntensity = clamp(atmo.precipPotential * (1 - smoothstep(0.45, 0.85, snowPhase)), 0, 1);
+      this.state.snowModeBlend = clamp(atmo.precipPotential * smoothstep(0.45, 0.85, snowPhase), 0, 1);
+      this.state.precipAmount = clamp(Math.max(this.state.rainIntensity, this.state.snowModeBlend), 0, 1);
+      this.state.stormIntensity = clamp(atmo.stormPotential, 0, 1);
+      this.state.fogBoost = clamp(Math.max(atmo.mistFactor * 0.65, atmo.precipPotential * 0.55), 0, 0.85);
+      this.state.wetness =
+        climate === 'hotDesert'
+          ? 0
+          : atmo.scenario === 'cleared_storm'
+            ? 0.42
+            : clamp(atmo.precipPotential * liquidShare * 0.9, 0, 1);
+      this.state.localSnowFactor = snowPhase;
+    }
+  }
+
+  /**
+   * Initializes and fast pre-simulates the entire atmospheric simulation for a map
+   * BEFORE the player enters gameplay, seeding live weather state directly from the
+   * evolved atmosphere so nothing resets on frame 1.
+   */
+  preSimulateForMap(params: AtmosphereInitParams): AtmosphereState {
+    this.climateKind = params.climate;
+    const atmo = this.atmosphere.initializeAndPreSimulate(params);
+    this.syncStateFromAtmosphere(atmo, params.climate);
+    return atmo;
+  }
+
+  /**
+   * Adopts an already pre-simulated AtmosphereState (e.g. chosen & previewed in the
+   * Map Generator) so gameplay resumes the exact weather calculation with zero reset.
+   */
+  adoptAtmosphereState(snapshot: AtmosphereState, climate?: ClimateKind): AtmosphereState {
+    const targetClimate = climate ?? this.climateKind;
+    this.climateKind = targetClimate;
+    const atmo = this.atmosphere.loadState(snapshot);
+    this.syncStateFromAtmosphere(atmo, targetClimate);
+    return atmo;
+  }
+
+  private deriveKindFromAtmosphere(atmo: AtmosphereState): ActiveWeatherKind {
+    if (atmo.stormPotential > 0.62 && atmo.precipPotential > 0.34) return 'thunderstorm';
+    if (atmo.stormPotential > 0.55 && atmo.precipPotential <= 0.14) return 'distant_thunder';
+    if (atmo.precipPotential > 0.10 && atmo.snowFraction > 0.62) return 'snow';
+    if (atmo.precipPotential > 0.58) return 'heavy_rain';
+    if (atmo.precipPotential > 0.28) return 'rain';
+    if (atmo.precipPotential > 0.08) return 'light_rain';
+    return 'clear';
+  }
+
+  /** Resets the unified AtmosphereSimulation for a newly loaded map while keeping the current mode. */
   resetAutoCycle(climate?: ClimateKind): void {
     const targetClimate = climate ?? this.climateKind;
-    this.setClimateKind(targetClimate, true);
+    this.climateKind = targetClimate;
+    const scenario =
+      targetClimate === 'tropicalRainforest'
+        ? 'approaching_rain_front'
+        : targetClimate === 'savanna' || targetClimate === 'tropicalParadise'
+          ? 'partly_cloudy_afternoon'
+          : 'clear_morning';
+    this.preSimulateForMap({
+      seed: this.rngState,
+      climate: targetClimate,
+      latDeg: targetClimate === 'tropicalRainforest' || targetClimate === 'tropicalParadise' ? 8 : targetClimate === 'hotDesert' ? 24 : 46,
+      lonDeg: 14,
+      meanElevM: 220,
+      dayOfYear: 172,
+      startHour: 11.5,
+      scenario,
+    });
   }
 
   setCoverageOverride(cov: number | null): void {
@@ -380,43 +470,8 @@ export class WeatherSystem {
     this.climateKind = kind;
     if (!seedInitial && !changed) return;
 
-    if (kind === 'tropicalRainforest') {
-      this.autoKind = this.rand() < 0.45 ? 'rain' : this.rand() < 0.78 ? 'heavy_rain' : 'light_rain';
-      this.autoTimerS = 95 + this.rand() * 75;
-    } else if (kind === 'hotDesert') {
-      this.autoKind = 'clear';
-      this.autoTimerS = 260 + this.rand() * 140;
-    } else if (kind === 'savanna') {
-      this.autoKind = 'clear';
-      this.autoTimerS = 420 + this.rand() * 360;
-    } else if (kind === 'mediterranean') {
-      this.autoKind = 'clear';
-      this.autoTimerS = 480 + this.rand() * 420;
-    } else if (kind === 'tropicalParadise') {
-      this.autoKind = 'clear';
-      this.autoTimerS = 360 + this.rand() * 300;
-    } else {
-      // Temperate: start with a generous clear spell (10–19 min) instead of raining right after load
-      if (seedInitial) {
-        this.autoKind = 'clear';
-        this.autoTimerS = 600 + this.rand() * 540;
-      }
-    }
-
-    if (this.mode === 'auto') {
-      this.state.activeKind = this.autoKind;
-      if (seedInitial || changed) {
-        const target = resolveTarget(this.autoKind, this.intensityTarget);
-        this.state.rainIntensity = target.rain;
-        this.state.snowModeBlend = target.snowMode;
-        this.state.precipAmount = Math.max(target.rain, target.snowMode);
-        this.state.stormIntensity = target.storm;
-        this.state.fogBoost = target.fogBoost;
-        this.state.wetness = kind === 'hotDesert' ? 0 : target.rain > 0.05 ? clamp(target.rain * 0.9, 0, 1) : 0;
-        if (kind !== 'temperate') {
-          this.state.localSnowFactor = 0;
-        }
-      }
+    if (seedInitial || changed) {
+      this.resetAutoCycle(kind);
     }
   }
 
@@ -468,270 +523,128 @@ export class WeatherSystem {
     });
   }
 
-  private advanceAutoCycle(dt: number): void {
-    this.autoTimerS -= dt;
-    if (this.autoTimerS > 0) return;
-
-    const r = this.rand();
-    if (this.climateKind === 'hotDesert') {
-      // Sahara / hot desert: bone-dry (~95% clear, rare dry distant thunder, zero auto rain/snow)
-      if (this.autoKind === 'clear' && r < 0.05) {
-        this.autoKind = 'distant_thunder';
-        this.autoTimerS = 50 + this.rand() * 45;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 260 + this.rand() * 180;
-      }
-      this.state.activeKind = this.autoKind;
-      return;
-    }
-
-    if (this.climateKind === 'tropicalRainforest') {
-      // Tropical rainforest: almost always raining (~85% rain/heavy_rain/thunderstorm, brief misty breaks)
-      if (r < 0.14) {
-        this.autoKind = 'clear';
-        this.autoTimerS = 26 + this.rand() * 24;
-      } else if (r < 0.34) {
-        this.autoKind = 'light_rain';
-        this.autoTimerS = 75 + this.rand() * 60;
-      } else if (r < 0.66) {
-        this.autoKind = 'rain';
-        this.autoTimerS = 95 + this.rand() * 75;
-      } else if (r < 0.88) {
-        this.autoKind = 'heavy_rain';
-        this.autoTimerS = 80 + this.rand() * 65;
-      } else {
-        this.autoKind = 'thunderstorm';
-        this.autoTimerS = 65 + this.rand() * 55;
-      }
-      this.state.activeKind = this.autoKind;
-      return;
-    }
-
-    if (this.climateKind === 'savanna') {
-      // Savanna: warm sunny dry spells + occasional dramatic afternoon thunderstorms
-      if (this.autoKind === 'clear') {
-        if (r < 0.72) {
-          this.autoKind = 'clear';
-          this.autoTimerS = 170 + this.rand() * 120;
-        } else if (r < 0.90) {
-          this.autoKind = 'distant_thunder';
-          this.autoTimerS = 65 + this.rand() * 45;
-        } else {
-          this.autoKind = 'thunderstorm';
-          this.autoTimerS = 65 + this.rand() * 55;
-        }
-      } else if (this.autoKind === 'distant_thunder') {
-        this.autoKind = r < 0.55 ? 'thunderstorm' : 'clear';
-        this.autoTimerS = r < 0.55 ? 65 + this.rand() * 50 : 170 + this.rand() * 120;
-      } else if (this.autoKind === 'thunderstorm') {
-        this.autoKind = r < 0.50 ? 'rain' : 'clear';
-        this.autoTimerS = r < 0.50 ? 55 + this.rand() * 40 : 180 + this.rand() * 130;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 185 + this.rand() * 130;
-      }
-      this.state.activeKind = this.autoKind;
-      return;
-    }
-
-    if (this.climateKind === 'mediterranean') {
-      // Mediterranean: mostly sunny clear skies with occasional light passing showers
-      if (this.autoKind === 'clear') {
-        if (r < 0.76) {
-          this.autoKind = 'clear';
-          this.autoTimerS = 190 + this.rand() * 130;
-        } else if (r < 0.94) {
-          this.autoKind = 'light_rain';
-          this.autoTimerS = 55 + this.rand() * 45;
-        } else {
-          this.autoKind = 'rain';
-          this.autoTimerS = 50 + this.rand() * 40;
-        }
-      } else {
-        this.autoKind = r < 0.25 && this.autoKind === 'light_rain' ? 'rain' : 'clear';
-        this.autoTimerS = this.autoKind === 'clear' ? 200 + this.rand() * 140 : 50 + this.rand() * 40;
-      }
-      this.state.activeKind = this.autoKind;
-      return;
-    }
-
-    if (this.climateKind === 'tropicalParadise') {
-      // Tropical Palm Paradise (Hawaii): bright sunny skies with short warm passing showers, zero snow
-      if (this.autoKind === 'clear') {
-        if (r < 0.68) {
-          this.autoKind = 'clear';
-          this.autoTimerS = 140 + this.rand() * 100;
-        } else if (r < 0.86) {
-          this.autoKind = 'light_rain';
-          this.autoTimerS = 22 + this.rand() * 20;
-        } else if (r < 0.94) {
-          this.autoKind = 'rain';
-          this.autoTimerS = 26 + this.rand() * 22;
-        } else {
-          this.autoKind = 'distant_thunder';
-          this.autoTimerS = 40 + this.rand() * 25;
-        }
-      } else {
-        // Passing showers clear rapidly back to sunshine
-        this.autoKind = r < 0.85 ? 'clear' : 'light_rain';
-        this.autoTimerS = this.autoKind === 'clear' ? 150 + this.rand() * 80 : 20 + this.rand() * 16;
-      }
-      this.state.activeKind = this.autoKind;
-      return;
-    }
-
-    // Temperate default cycle: predominantly clear skies with occasional varied rain/storms
-    if (this.autoKind === 'clear') {
-      if (r < 0.65) {
-        this.autoKind = 'clear';
-        this.autoTimerS = 480 + this.rand() * 420;
-      } else if (r < 0.83) {
-        this.autoKind = 'light_rain';
-        this.autoTimerS = 75 + this.rand() * 65;
-      } else if (r < 0.92) {
-        this.autoKind = 'distant_thunder';
-        this.autoTimerS = 65 + this.rand() * 55;
-      } else {
-        this.autoKind = 'rain';
-        this.autoTimerS = 80 + this.rand() * 75;
-      }
-    } else if (this.autoKind === 'distant_thunder') {
-      if (r < 0.25) {
-        this.autoKind = 'heavy_rain';
-        this.autoTimerS = 65 + this.rand() * 55;
-      } else if (r < 0.55) {
-        this.autoKind = 'thunderstorm';
-        this.autoTimerS = 70 + this.rand() * 60;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 420 + this.rand() * 360;
-      }
-    } else if (this.autoKind === 'light_rain') {
-      if (r < 0.42) {
-        this.autoKind = 'rain';
-        this.autoTimerS = 75 + this.rand() * 70;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 420 + this.rand() * 420;
-      }
-    } else if (this.autoKind === 'rain') {
-      if (r < 0.22) {
-        this.autoKind = 'heavy_rain';
-        this.autoTimerS = 65 + this.rand() * 55;
-      } else if (r < 0.42) {
-        this.autoKind = 'light_rain';
-        this.autoTimerS = 55 + this.rand() * 45;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 480 + this.rand() * 420;
-      }
-    } else if (this.autoKind === 'heavy_rain') {
-      if (r < 0.30) {
-        this.autoKind = 'thunderstorm';
-        this.autoTimerS = 65 + this.rand() * 55;
-      } else if (r < 0.75) {
-        this.autoKind = 'rain';
-        this.autoTimerS = 65 + this.rand() * 55;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 420 + this.rand() * 360;
-      }
-    } else {
-      if (r < 0.20) {
-        this.autoKind = 'heavy_rain';
-        this.autoTimerS = 65 + this.rand() * 55;
-      } else if (r < 0.55) {
-        this.autoKind = 'rain';
-        this.autoTimerS = 70 + this.rand() * 60;
-      } else {
-        this.autoKind = 'clear';
-        this.autoTimerS = 480 + this.rand() * 420;
-      }
-    }
-    this.state.activeKind = this.autoKind;
-  }
-
-  update(dtSeconds: number): WeatherState {
+  update(dtSeconds: number, env?: WeatherEnvInput): WeatherState {
     const dt = dtSeconds > 0 && dtSeconds < 1.0 ? dtSeconds : 0;
     this.elapsed += dt;
-    const t = this.elapsed;
 
     // Clear one-shot thunder event from previous tick
     this.state.pendingThunder = null;
 
-    if (this.mode === 'auto' && dt > 0) {
-      this.advanceAutoCycle(dt);
-    } else if (this.mode !== 'auto') {
-      this.state.activeKind = this.mode;
-    }
-
-    const target = resolveTarget(this.state.activeKind, this.intensityTarget);
-    // Smooth ~2.5-3.5 second transitions for rain, snow, storm darkening & fog
-    const rampInRate = 0.72;
-    const rampOutRate = 0.48;
-    const snowRate = 0.65;
-    this.state.rainIntensity = approachExp(
-      this.state.rainIntensity,
-      target.rain,
-      target.rain > this.state.rainIntensity ? rampInRate : rampOutRate,
-      dt,
+    const isManual = this.mode !== 'auto';
+    const targetPreview = resolveTarget(
+      this.mode !== 'auto' ? this.mode : this.autoKind,
+      this.intensityTarget,
     );
-    this.state.snowModeBlend = approachExp(this.state.snowModeBlend, target.snowMode, snowRate, dt);
-    this.state.stormIntensity = approachExp(
-      this.state.stormIntensity,
-      target.storm,
-      target.storm > this.state.stormIntensity ? 0.65 : 0.40,
-      dt,
-    );
-    this.state.fogBoost = approachExp(this.state.fogBoost, target.fogBoost, 0.55, dt);
 
-    // Combined precipitation density so rain<->snow crossfade stays rich without dipping to 0
-    this.state.precipAmount = clamp(Math.max(this.state.rainIntensity, this.state.snowModeBlend), 0, 1);
+    // Step the unified Atmosphere Simulation in real time
+    const atmo = this.atmosphere.step({
+      dtSeconds: dt,
+      dayOfYear: env?.dayOfYear ?? 172,
+      hourLocal: env?.hourLocal ?? 11.5,
+      playerElevM: env?.playerElevM ?? 200,
+      climate: this.climateKind,
+      latDeg: env?.latDeg ?? 46,
+      wetness: this.state.wetness,
+      manualOverrideActive: isManual,
+      manualCloudTarget: isManual
+        ? Math.max(this.overrideCoverage ?? this.baseCoverage, targetPreview.cloudMin)
+        : undefined,
+      manualHumidityTarget: isManual
+        ? targetPreview.rain > 0.05 || targetPreview.snowMode > 0.05
+          ? clamp(0.76 + Math.max(targetPreview.rain, targetPreview.snowMode) * 0.22, 0.72, 0.98)
+          : targetPreview.storm > 0.2
+            ? 0.68
+            : 0.48
+        : undefined,
+      manualPressureTarget: isManual
+        ? targetPreview.storm > 0.6
+          ? 994
+          : targetPreview.rain > 0.1 || targetPreview.snowMode > 0.1
+            ? 1004
+            : 1020
+        : undefined,
+      manualStormTarget: isManual ? targetPreview.storm : undefined,
+    });
 
-    // Wetness rises during rain (slowed when falling mostly as snow, suppressed in hot desert auto mode)
-    const activeLiquidRain =
-      this.climateKind === 'hotDesert' && this.mode === 'auto'
-        ? 0
-        : this.state.rainIntensity * (1 - clamp(this.state.localSnowFactor, 0, 1) * 0.85);
-    const wetTarget = activeLiquidRain > 0.05 ? clamp(activeLiquidRain * 1.15, 0, 1) : 0;
-    const wetRate = wetTarget > this.state.wetness ? 0.26 : 0.06;
-    this.state.wetness = approachExp(this.state.wetness, wetTarget, wetRate, dt);
+    if (!isManual) {
+      // Pure emergent weather directly from the living Atmosphere Simulation!
+      this.autoKind = this.deriveKindFromAtmosphere(atmo);
+      this.state.activeKind = this.autoKind;
 
-    // Slow wind direction drift across minutes (+ subtle storm shift)
-    this.windAngleOffset += this.state.stormIntensity * dt * 0.015;
-    const angle = 0.52 + this.windAngleOffset + Math.sin(t * 0.008) * 0.65 + Math.cos(t * 0.0031) * 0.35;
-    this.state.windDirX = Math.cos(angle);
-    this.state.windDirZ = Math.sin(angle);
+      const desertBlock = this.climateKind === 'hotDesert' ? 0 : 1;
+      const snowPhase = clamp(Math.max(this.state.localSnowFactor, atmo.snowFraction * desertBlock), 0, 1);
+      const rainTarget = clamp(atmo.precipPotential * (1 - smoothstep(0.45, 0.85, snowPhase)) * desertBlock, 0, 1);
+      const snowTarget = clamp(atmo.precipPotential * smoothstep(0.45, 0.85, snowPhase) * desertBlock, 0, 1);
+      const stormTarget = clamp(atmo.stormPotential, 0, 1);
+      const fogTarget = clamp(Math.max(atmo.mistFactor * 0.62, atmo.precipPotential * 0.56, stormTarget * 0.38), 0, 0.85);
 
-    // Smooth breeze + stronger storm gusts during heavy rain/thunderstorm
-    const gustWave = Math.max(0, Math.sin(t * 0.21) * Math.sin(t * 0.073 + 1.1));
-    const stormGustWave = Math.max(0, Math.sin(t * 0.63 + 0.7) * Math.sin(t * 0.29 + 2.3));
-    const rawGust = lerp(gustWave * 1.2, Math.max(gustWave * 1.1, stormGustWave * 1.35), this.state.stormIntensity);
-    this.state.gust = clamp(rawGust, 0, 1);
-    const targetWindSpeed = target.windBase + Math.sin(t * 0.05) * 0.25 + this.state.gust * target.gustScale;
-    this.state.windSpeed = approachExp(this.state.windSpeed, Math.max(0.4, targetWindSpeed), 0.95, dt);
+      const nextRain = approachExp(this.state.rainIntensity, rainTarget, 0.52, dt);
+      this.state.rainIntensity = rainTarget < 0.0005 && nextRain < 0.0005 ? 0 : nextRain;
+      const nextSnow = approachExp(this.state.snowModeBlend, snowTarget, 0.52, dt);
+      this.state.snowModeBlend = snowTarget < 0.0005 && nextSnow < 0.0005 ? 0 : nextSnow;
+      this.state.stormIntensity = approachExp(this.state.stormIntensity, stormTarget, 0.42, dt);
+      this.state.fogBoost = approachExp(this.state.fogBoost, fogTarget, 0.42, dt);
+      this.state.precipAmount = clamp(Math.max(this.state.rainIntensity, this.state.snowModeBlend), 0, 1);
 
-    // Slowly drifting cloud coverage around base default, raised smoothly for rain/snow/storms
-    let baseTargetCov: number;
-    if (this.overrideCoverage === null) {
-      const drift = Math.sin(t * 0.011 + 0.4) * 0.14 + Math.cos(t * 0.0047) * 0.08;
-      baseTargetCov = clamp(this.baseCoverage + drift, 0.12, 0.82);
+      const wetTarget = this.state.rainIntensity > 0.05 ? clamp(this.state.rainIntensity * 1.15, 0, 1) : 0;
+      this.state.wetness = approachExp(this.state.wetness, wetTarget, wetTarget > this.state.wetness ? 0.24 : 0.055, dt);
+
+      const covTarget = this.overrideCoverage !== null
+        ? Math.max(this.overrideCoverage, atmo.cloudCoverage * 0.9)
+        : atmo.cloudCoverage;
+      this.state.cloudCoverage = approachExp(this.state.cloudCoverage, clamp(covTarget, 0.04, 0.98), 0.35, dt);
     } else {
-      baseTargetCov = this.overrideCoverage;
-    }
-    const desiredCov = Math.max(baseTargetCov, target.cloudMin * clamp(this.state.stormIntensity * 1.15 + this.state.precipAmount * 0.6, 0, 1));
-    if (this.overrideCoverage !== null && this.state.stormIntensity < 0.02 && this.state.precipAmount < 0.02) {
-      this.state.cloudCoverage = this.overrideCoverage;
-    } else {
-      const covRate = desiredCov > this.state.cloudCoverage ? 0.56 : 0.36;
-      this.state.cloudCoverage = approachExp(this.state.cloudCoverage, clamp(desiredCov, 0, 0.98), covRate, dt);
+      // Manual [P] weather override smoothly steers precipitation, storminess, and clouds
+      // while keeping wind, temperature, pressure, and layer drift unified inside AtmosphereSimulation.
+      this.state.activeKind = this.mode as ActiveWeatherKind;
+      const target = targetPreview;
+
+      const rampInRate = 0.72;
+      const rampOutRate = 0.48;
+      const snowRate = 0.65;
+      this.state.rainIntensity = approachExp(
+        this.state.rainIntensity,
+        target.rain,
+        target.rain > this.state.rainIntensity ? rampInRate : rampOutRate,
+        dt,
+      );
+      this.state.snowModeBlend = approachExp(this.state.snowModeBlend, target.snowMode, snowRate, dt);
+      this.state.stormIntensity = approachExp(
+        this.state.stormIntensity,
+        target.storm,
+        target.storm > this.state.stormIntensity ? 0.65 : 0.40,
+        dt,
+      );
+      this.state.fogBoost = approachExp(this.state.fogBoost, target.fogBoost, 0.55, dt);
+      this.state.precipAmount = clamp(Math.max(this.state.rainIntensity, this.state.snowModeBlend), 0, 1);
+
+      const activeLiquidRain = this.state.rainIntensity * (1 - clamp(this.state.localSnowFactor, 0, 1) * 0.85);
+      const wetTarget = activeLiquidRain > 0.05 ? clamp(activeLiquidRain * 1.15, 0, 1) : 0;
+      const wetRate = wetTarget > this.state.wetness ? 0.26 : 0.06;
+      this.state.wetness = approachExp(this.state.wetness, wetTarget, wetRate, dt);
+
+      const baseTargetCov = this.overrideCoverage ?? this.baseCoverage;
+      const desiredCov = Math.max(baseTargetCov, target.cloudMin * clamp(this.state.stormIntensity * 1.15 + this.state.precipAmount * 0.6, 0, 1));
+      if (this.overrideCoverage !== null && this.state.stormIntensity < 0.02 && this.state.precipAmount < 0.02) {
+        this.state.cloudCoverage = this.overrideCoverage;
+      } else {
+        const covRate = desiredCov > this.state.cloudCoverage ? 0.56 : 0.36;
+        this.state.cloudCoverage = approachExp(this.state.cloudCoverage, clamp(desiredCov, 0, 0.98), covRate, dt);
+      }
     }
 
-    // World-space cloud scroll offset (shared by cloud planes & ground cloud shadows)
-    const speedMetersPerSec = 18 * this.state.windSpeed;
-    this.state.cloudOffsetX += this.state.windDirX * speedMetersPerSec * Math.min(dt, 0.25);
-    this.state.cloudOffsetZ += this.state.windDirZ * speedMetersPerSec * Math.min(dt, 0.25);
+    // Shared multi-altitude atmospheric wind & cloud scroll offset (single source of truth)
+    this.state.windDirX = atmo.winds.surface.dirX;
+    this.state.windDirZ = atmo.winds.surface.dirZ;
+    this.state.gust = atmo.gust;
+    const windSpeedTarget = isManual
+      ? Math.max(atmo.winds.surface.speedNorm, targetPreview.windBase + atmo.gust * (targetPreview.gustScale - 0.8))
+      : atmo.winds.surface.speedNorm;
+    this.state.windSpeed = approachExp(this.state.windSpeed, Math.max(0.4, windSpeedTarget), 0.9, dt);
+
+    const speedMetersPerSec = 18 * atmo.winds.low.speedNorm;
+    this.state.cloudOffsetX += atmo.winds.low.dirX * speedMetersPerSec * Math.min(dt, 0.25);
+    this.state.cloudOffsetZ += atmo.winds.low.dirZ * speedMetersPerSec * Math.min(dt, 0.25);
 
     // Lightning scheduling for distant thunder (dry!) and thunderstorm
     const canThunder =
@@ -787,5 +700,13 @@ export class WeatherSystem {
 
   getState(): WeatherState {
     return this.state;
+  }
+
+  getAtmosphereState(): AtmosphereState {
+    return this.atmosphere.getState();
+  }
+
+  getLayerWinds(): AtmosphereState['winds'] {
+    return this.atmosphere.getState().winds;
   }
 }

@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import type { DayKeyframeConfig } from '../../config';
 import { clamp, lerp, smoothstep } from '../../core/math';
 import { hash1D } from '../../core/noise';
+import type { AtmosphereState } from '../atmosphere';
 import type { CelestialState } from '../celestial';
 import type { WeatherState } from '../weather';
 import {
@@ -34,6 +35,7 @@ import {
   evaluateLayerWindVec,
   resolveCloudQualityConfig,
   resolveCloudRegime,
+  sampleOverheadCloudDensity,
   stepCloudSimulation,
   type CloudImmersionState,
   type CloudQualityConfig,
@@ -145,15 +147,25 @@ void main() {
   float sn = sin(rot);
   vec2 localQ = vec2(position.x * cs - position.y * sn, position.x * sn + position.y * cs);
   float lodGrow = 1.0 + distFrac * 0.18;
-  float sizeX = aPuffMeta.x * breathe * lodGrow;
-  float sizeY = aPuffMeta.x * aPuffMeta.y * breathe * lodGrow;
 
+  // Screen-aligned parallel billboard basis extracted directly from viewMatrix:
+  // eliminates zenith pinwheeling, the 90-degree refUp snap overhead, and sharp
+  // diagonal plane-intersection cuts between adjacent puffs.
   vec3 toCam = toCamVec / dist3D;
-  vec3 refUp = abs(toCam.y) > 0.94 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-  vec3 right = normalize(cross(refUp, toCam));
-  vec3 up = cross(toCam, right);
+  vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
 
-  vec3 worldPos = puffCenter + right * (localQ.x * sizeX) + up * (localQ.y * sizeY);
+  // Keep flat-bottomed wide proportions near the horizon, but smoothly round flat
+  // pancake puffs when viewed from straight underneath or above so they never turn
+  // into thin radiating blades/strips.
+  float overheadMix = smoothstep(0.24, 0.80, abs(toCam.y));
+  float targetAspect = max(aPuffMeta.y, 0.84);
+  float effAspectY = mix(aPuffMeta.y, targetAspect, overheadMix);
+  float areaComp = mix(1.0, sqrt(clamp(aPuffMeta.y / max(0.05, effAspectY), 0.45, 1.0)), overheadMix * 0.55);
+  float sizeX = aPuffMeta.x * breathe * lodGrow * areaComp;
+  float sizeY = aPuffMeta.x * effAspectY * breathe * lodGrow * areaComp;
+
+  vec3 worldPos = puffCenter + camRight * (localQ.x * sizeX) + camUp * (localQ.y * sizeY);
   vWorldPos = worldPos;
   vAltNorm = smoothstep(2000.0, 6200.0, aAnchorBase.y);
 
@@ -164,7 +176,7 @@ void main() {
   );
   float approxY = worldPos.y - anchorWorld.y;
   vMassHeight01 = clamp(approxY / max(1.0, aMassExtent.y), 0.0, 1.0);
-  vMassNormal = normalize(normPos + vec3(0.0, (worldPos.y - puffCenter.y) / max(1.0, aMassExtent.y) * 0.55, 0.0));
+  vMassNormal = normalize(normPos + vec3(0.0, (worldPos.y - puffCenter.y) / max(1.0, aMassExtent.y) * 0.55 + 0.001, 0.0));
 
   // Map quad UV (0..1) into one of the 16 atlas tiles (4x4) with safe inset
   float tileIdx = floor(aPuffAnim.x + 0.5);
@@ -294,10 +306,12 @@ void main() {
 const IMPOSTOR_VERT = /* glsl */ `
 attribute float aShadeBias;
 attribute float aTileIdx;
+uniform vec3 uCamPos;
 varying vec3 vWorldPos;
 varying vec2 vAtlasUv;
 varying float vShadeBias;
 varying float vRawY;
+varying float vFlatFade;
 
 void main() {
   vShadeBias = aShadeBias;
@@ -305,9 +319,27 @@ void main() {
   float tx = mod(floor(aTileIdx + 0.5), 2.0);
   float ty = floor(floor(aTileIdx + 0.5) * 0.5);
   vAtlasUv = vec2(tx, ty) * 0.5 + (uv * 0.49 + 0.005);
-  vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
-  vWorldPos = wp.xyz;
-  gl_Position = projectionMatrix * viewMatrix * wp;
+
+  // Extract world anchor center & scale directly from instanceMatrix
+  vec3 center = instanceMatrix[3].xyz;
+  float halfW = length(instanceMatrix[0].xyz);
+  float impH = length(instanceMatrix[1].xyz);
+
+  // Cylindrical Y-axis camera-facing billboard (eliminates X-shaped crossed planes forever)
+  vec3 toCam = uCamPos - center;
+  float dist3D = length(toCam);
+  vec3 toCamDir = dist3D > 0.001 ? toCam / dist3D : vec3(0.0, 0.0, 1.0);
+  // Smoothly fade away when viewed nearly straight up/down so vertical billboards never look like thin sticks
+  vFlatFade = 1.0 - smoothstep(0.42, 0.78, abs(toCamDir.y));
+
+  vec2 horiz = vec2(toCam.x, toCam.z);
+  float hLen = length(horiz);
+  vec3 fwd = hLen > 0.001 ? vec3(horiz.x / hLen, 0.0, horiz.y / hLen) : vec3(0.0, 0.0, 1.0);
+  vec3 right = vec3(fwd.z, 0.0, -fwd.x);
+
+  vec3 worldPos = center + right * (position.x * halfW) + vec3(0.0, position.y * impH, 0.0);
+  vWorldPos = worldPos;
+  gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
 }
 `;
 
@@ -339,9 +371,11 @@ varying vec3 vWorldPos;
 varying vec2 vAtlasUv;
 varying float vShadeBias;
 varying float vRawY;
+varying float vFlatFade;
 ${BAYER4_GLSL}
 
 void main() {
+  if (vFlatFade < 0.02) discard;
   float b = bayer4(gl_FragCoord.xy);
   vec3 toCam = uCamPos - vWorldPos;
   float dist3D = length(toCam);
@@ -350,7 +384,7 @@ void main() {
   float outFade = 1.0 - smoothstep(uImpostorEnd * 0.75, uImpostorEnd, distXZ);
   float rimDom = max(abs(vWorldPos.x), abs(vWorldPos.z)) / max(1.0, uHalfDomain);
   float edgeFade = 1.0 - smoothstep(0.84, 0.99, rimDom);
-  float vis = inFade * outFade * edgeFade;
+  float vis = inFade * outFade * edgeFade * vFlatFade;
   if (vis < 0.02 || (b + 0.5) > vis) discard;
 
   vec4 tex = texture2D(uImpostorTex, vAtlasUv);
@@ -928,49 +962,18 @@ function buildCloudSmokePuffs(anchor: WorldCloudAnchor): SmokePuffInstance[] {
   return puffs;
 }
 
-function buildCrossImpostorGeometry(): THREE.BufferGeometry {
-  // Bottom edge sits strictly at y = 0 (flat LCL base) so impostors never hang below cloud base
-  const a = new THREE.PlaneGeometry(2, 1);
-  a.translate(0, 0.5, 0);
-  const b = new THREE.PlaneGeometry(2, 1);
-  b.rotateY(Math.PI * 0.5);
-  b.translate(0, 0.5, 0);
-
-  const posA = a.getAttribute('position');
-  const posB = b.getAttribute('position');
-  const uvA = a.getAttribute('uv');
-  const uvB = b.getAttribute('uv');
-  const idxA = a.getIndex()!;
-  const idxB = b.getIndex()!;
-
-  const pos = new Float32Array((posA.count + posB.count) * 3);
-  pos.set(posA.array as Float32Array, 0);
-  pos.set(posB.array as Float32Array, posA.count * 3);
-
-  const uv = new Float32Array((uvA.count + uvB.count) * 2);
-  uv.set(uvA.array as Float32Array, 0);
-  uv.set(uvB.array as Float32Array, uvA.count * 2);
-
-  const idx = new Uint16Array(idxA.count + idxB.count);
-  idx.set(idxA.array as Uint16Array, 0);
-  for (let i = 0; i < idxB.count; i++) {
-    idx[idxA.count + i] = idxB.getX(i) + posA.count;
-  }
-
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  out.setIndex(new THREE.BufferAttribute(idx, 1));
-  a.dispose();
-  b.dispose();
-  return out;
+function buildBillboardImpostorGeometry(): THREE.BufferGeometry {
+  // Single camera-facing quad anchored strictly at flat LCL base (y = 0..1) so
+  // clouds never form intersecting X-shaped silhouettes from any viewing angle.
+  const quad = new THREE.PlaneGeometry(2, 1);
+  quad.translate(0, 0.5, 0);
+  return quad;
 }
 
 const _mat4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
-const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _sunVec = new THREE.Vector3();
 
 interface WispSeed {
@@ -1161,8 +1164,8 @@ export class CloudLayers {
     this.puffMesh.frustumCulled = false;
     this.puffMesh.renderOrder = 0;
 
-    // 2. Far crossed-card impostors (4 silhouette tiles in 2x2 atlas)
-    const impGeo = buildCrossImpostorGeometry();
+    // 2. Far camera-facing cylindrical billboard impostors (4 silhouette tiles in 2x2 atlas)
+    const impGeo = buildBillboardImpostorGeometry();
     const impShades = new Float32Array(this.anchors.length);
     const impTiles = new Float32Array(this.anchors.length);
     for (let i = 0; i < this.anchors.length; i++) {
@@ -1497,26 +1500,32 @@ export class CloudLayers {
       const rawH = Math.max(120, body.topY - body.baseY) * body.heightScale;
       const halfW = body.radiusM * anchor.stretchX * 1.18 * body.lifeScale;
       const halfD = body.radiusM * anchor.stretchZ * 1.18 * body.lifeScale;
-      // Enforce natural horizontal proportions on distant impostors (no vertical standing columns!)
-      const maxAspectH =
-        anchor.kind === 'cumulonimbus' || anchor.kind === 'cumulus_tower'
-          ? 1.48
-          : anchor.kind === 'cumulus'
-            ? 0.92
-            : 0.62;
-      const impH = Math.min(rawH * 1.05, Math.max(halfW, halfD) * maxAspectH);
-      // Slight gentle wind-aligned orientation if cloud is strongly sheared or elongated
-      const shearYaw =
-        Math.hypot(body.shearX, body.shearZ) > 20
-          ? Math.atan2(body.shearZ, body.shearX)
-          : anchor.yaw;
-
-      _pos.set(body.x, baseElevM + body.baseY, body.z);
-      _euler.set(0, anchor.kind === 'cumulonimbus' ? shearYaw : anchor.yaw, 0);
-      _quat.setFromEuler(_euler);
-      _scale.set(halfW, Math.max(90, impH), halfD);
-      _mat4.compose(_pos, _quat, _scale);
-      this.impostorMesh.setMatrixAt(i, _mat4);
+      // Flat thin sheet species (cirrus, stratus, altocumulus) are rendered by smooth
+      // horizontal layers — never as upright vertical billboard cards!
+      const isFlatSheetSpecies =
+        anchor.kind === 'cirrus' || anchor.kind === 'stratus' || anchor.kind === 'altocumulus';
+      if (isFlatSheetSpecies) {
+        _scale.set(0, 0, 0);
+        _pos.set(0, -10000, 0);
+        _quat.identity();
+        _mat4.compose(_pos, _quat, _scale);
+        this.impostorMesh.setMatrixAt(i, _mat4);
+      } else {
+        // Enforce natural horizontal proportions on distant impostors (no vertical standing columns!)
+        const maxAspectH =
+          anchor.kind === 'cumulonimbus' || anchor.kind === 'cumulus_tower'
+            ? 1.42
+            : anchor.kind === 'cumulus'
+              ? 0.88
+              : 0.56;
+        const impH = Math.min(rawH * 1.02, Math.max(halfW, halfD) * maxAspectH);
+        // Gentle alignment only used for matrix scale extraction in billboard vertex shader
+        _pos.set(body.x, baseElevM + body.baseY, body.z);
+        _quat.identity();
+        _scale.set(Math.max(halfW, halfD * 0.92), Math.max(90, impH), 1);
+        _mat4.compose(_pos, _quat, _scale);
+        this.impostorMesh.setMatrixAt(i, _mat4);
+      }
 
       if (budget > 0) {
         let dx = body.x - cameraPos.x;
@@ -1663,6 +1672,7 @@ export class CloudLayers {
     cameraQuat?: THREE.Quaternion,
     horizonHexOverride?: number,
     twilight?: TwilightAtmosphereState,
+    atmosphere?: AtmosphereState,
   ): void {
     if (dt > 0 && dt < 0.5) {
       this.simTime += dt;
@@ -1682,10 +1692,16 @@ export class CloudLayers {
       return;
     }
 
-    this.shadowOffset.set(
-      (weather.cloudOffsetX * CLOUD_SHADOW_WORLD_SCALE) % 1,
-      (weather.cloudOffsetZ * CLOUD_SHADOW_WORLD_SCALE) % 1,
-    );
+    if (atmosphere && dt > 0 && dt < 0.5) {
+      // Cloud shadows drift strictly with the simulated low-level cloud wind
+      this.shadowOffset.x = (this.shadowOffset.x + atmosphere.winds.low.vx * 3.4 * dt * CLOUD_SHADOW_WORLD_SCALE) % 1;
+      this.shadowOffset.y = (this.shadowOffset.y + atmosphere.winds.low.vz * 3.4 * dt * CLOUD_SHADOW_WORLD_SCALE) % 1;
+    } else if (!atmosphere) {
+      this.shadowOffset.set(
+        (weather.cloudOffsetX * CLOUD_SHADOW_WORLD_SCALE) % 1,
+        (weather.cloudOffsetZ * CLOUD_SHADOW_WORLD_SCALE) % 1,
+      );
+    }
 
     this.lastRegime = resolveCloudRegime(
       weather.cloudCoverage,
@@ -1693,6 +1709,7 @@ export class CloudLayers {
       latDeg,
       hourLocal,
       twilight?.cloudShapes,
+      atmosphere,
     );
 
     const baseWindSpeed = 18 * Math.max(0.25, weather.windSpeed);
@@ -1705,15 +1722,27 @@ export class CloudLayers {
         dt,
         baseWindX,
         baseWindZ,
-        weather.cloudCoverage,
+        atmosphere ? atmosphere.cloudCoverage : weather.cloudCoverage,
         this.lastRegime,
         CLOUD_DOMAIN_M,
+        atmosphere?.winds,
       );
-      // Integrate Ekman-veered wind offsets for each stratified sheet layer
-      const wDeck = evaluateLayerWindVec(baseWindX, baseWindZ, 1900, this.simTime);
-      const wAlto = evaluateLayerWindVec(baseWindX, baseWindZ, 4250, this.simTime);
-      const wCirLow = evaluateLayerWindVec(baseWindX, baseWindZ, 6800, this.simTime);
-      const wCirHigh = evaluateLayerWindVec(baseWindX, baseWindZ, 8800, this.simTime);
+      // Integrate altitude-specific wind offsets for each stratified sheet layer
+      const wDeck = atmosphere
+        ? { vx: atmosphere.winds.low.vx * 3.4, vz: atmosphere.winds.low.vz * 3.4 }
+        : evaluateLayerWindVec(baseWindX, baseWindZ, 1900, this.simTime);
+      const wAlto = atmosphere
+        ? { vx: atmosphere.winds.mid.vx * 3.4, vz: atmosphere.winds.mid.vz * 3.4 }
+        : evaluateLayerWindVec(baseWindX, baseWindZ, 4250, this.simTime);
+      const wCirLow = atmosphere
+        ? {
+            vx: lerp(atmosphere.winds.mid.vx, atmosphere.winds.high.vx, 0.55) * 3.4,
+            vz: lerp(atmosphere.winds.mid.vz, atmosphere.winds.high.vz, 0.55) * 3.4,
+          }
+        : evaluateLayerWindVec(baseWindX, baseWindZ, 6800, this.simTime);
+      const wCirHigh = atmosphere
+        ? { vx: atmosphere.winds.high.vx * 3.4, vz: atmosphere.winds.high.vz * 3.4 }
+        : evaluateLayerWindVec(baseWindX, baseWindZ, 8800, this.simTime);
       this.deckDrift.x = (this.deckDrift.x + wDeck.vx * dt * 0.000064) % 1;
       this.deckDrift.y = (this.deckDrift.y + wDeck.vz * dt * 0.000064) % 1;
       this.altoDrift.x = (this.altoDrift.x + wAlto.vx * dt * 0.000084) % 1;
@@ -1926,6 +1955,80 @@ export class CloudLayers {
     if (cameraQuat) {
       this.updateWisps(cameraPos, cameraQuat, this.lastImmersion, L);
     }
+  }
+
+  /**
+   * Advances cloud positions, coalescences, and sheet drift offsets BEFORE frame 1
+   * using the pre-simulated atmospheric state so the player enters an already-evolved sky.
+   */
+  preSimulate(
+    atmosphere: AtmosphereState,
+    dayOfYear: number,
+    latDeg: number,
+    hourLocal: number,
+    steps = 18,
+    stepDt = 3.5,
+  ): void {
+    const regime = resolveCloudRegime(
+      atmosphere.cloudCoverage,
+      dayOfYear,
+      latDeg,
+      hourLocal,
+      undefined,
+      atmosphere,
+    );
+    this.lastRegime = regime;
+    const baseWindX = atmosphere.winds.low.vx * 3.4;
+    const baseWindZ = atmosphere.winds.low.vz * 3.4;
+    const safeSteps = Math.max(1, Math.min(48, Math.round(steps)));
+    const safeDt = clamp(stepDt, 0.5, 4.0);
+    for (let i = 0; i < safeSteps; i++) {
+      stepCloudSimulation(
+        this.cloudSim,
+        this.anchors,
+        safeDt,
+        baseWindX,
+        baseWindZ,
+        atmosphere.cloudCoverage,
+        regime,
+        CLOUD_DOMAIN_M,
+        atmosphere.winds,
+      );
+    }
+    const totalS = safeSteps * safeDt;
+    const wLowX = atmosphere.winds.low.vx * 3.4;
+    const wLowZ = atmosphere.winds.low.vz * 3.4;
+    const wMidX = atmosphere.winds.mid.vx * 3.4;
+    const wMidZ = atmosphere.winds.mid.vz * 3.4;
+    const wHighX = atmosphere.winds.high.vx * 3.4;
+    const wHighZ = atmosphere.winds.high.vz * 3.4;
+    this.deckDrift.set((wLowX * totalS * 0.000064) % 1, (wLowZ * totalS * 0.000064) % 1);
+    this.altoDrift.set((wMidX * totalS * 0.000084 + 0.19) % 1, (wMidZ * totalS * 0.000084 + 0.43) % 1);
+    this.cirrusLowDrift.set((lerp(wMidX, wHighX, 0.55) * totalS * 0.000072) % 1, (lerp(wMidZ, wHighZ, 0.55) * totalS * 0.000072) % 1);
+    this.cirrusHighDrift.set((wHighX * totalS * 0.000048 + 0.37) % 1, (wHighZ * totalS * 0.000048 + 0.53) % 1);
+    this.shadowOffset.set((wLowX * totalS * CLOUD_SHADOW_WORLD_SCALE) % 1, (wLowZ * totalS * CLOUD_SHADOW_WORLD_SCALE) % 1);
+    this.lastMatrixUpdateT = -Infinity;
+  }
+
+  sampleOverheadCloudDensity(wx: number, wz: number): number {
+    if (!this.qualityCfg.enabled) return 0;
+    return sampleOverheadCloudDensity(this.cloudSim, this.anchors, wx, wz, this.lastRegime, CLOUD_DOMAIN_M);
+  }
+
+  getSimStats(): { activeClouds: number; totalMerges: number; simTimeSec: number; activePuffs: number } {
+    let activeClouds = 0;
+    for (let i = 0; i < this.cloudSim.bodies.length; i++) {
+      const b = this.cloudSim.bodies[i];
+      if (b.active && b.lifeScale > 0.02 && this.lastRegime.weights[b.kind] >= this.anchors[b.anchorIdx].appearThreshold) {
+        activeClouds++;
+      }
+    }
+    return {
+      activeClouds,
+      totalMerges: this.cloudSim.totalMerges,
+      simTimeSec: this.cloudSim.simTimeSec,
+      activePuffs: this.activePuffCount,
+    };
   }
 
   getAnchorCount(): number {

@@ -18,6 +18,25 @@ export interface WeatherPanelCallbacks {
   onOpenChange?: (open: boolean) => void;
 }
 
+export interface AtmosphereDebugInfo {
+  tempC: number;
+  cloudBaseTempC: number;
+  humidityPct: number;
+  pressureHpa: number;
+  pressureTrend: 'rising' | 'steady' | 'falling';
+  surfaceWindMps: number;
+  surfaceWindDir: string;
+  highWindMps: number;
+  highWindDir: string;
+  cloudCoveragePct: number;
+  visibilityKm: number;
+  mistPct: number;
+  frontLabel: string;
+  regimeLabel: string;
+  activeLayers: string;
+  activeClouds: number;
+}
+
 export interface WeatherPanelSyncState {
   mode: WeatherMode;
   activeKind: ActiveWeatherKind;
@@ -26,6 +45,7 @@ export interface WeatherPanelSyncState {
   localSnowFactor: number;
   windSpeed: number;
   wetness: number;
+  atmosphere?: AtmosphereDebugInfo;
 }
 
 function fmtKind(kind: ActiveWeatherKind): string {
@@ -51,6 +71,11 @@ export class WeatherPanel {
   private readonly panel: HTMLElement;
   private readonly statusLineEl: HTMLElement;
   private readonly metaLineEl: HTMLElement;
+  private readonly atmoBoxEl: HTMLElement;
+  private readonly atmoLine1El: HTMLElement;
+  private readonly atmoLine2El: HTMLElement;
+  private readonly atmoLine3El: HTMLElement;
+  private readonly atmoLine4El: HTMLElement;
   private readonly sliderEl: HTMLInputElement;
   private readonly intensityValEl: HTMLElement;
   private readonly modeBtns = new Map<
@@ -108,6 +133,16 @@ export class WeatherPanel {
     this.metaLineEl.className = 'aq-readout aq-ink-muted text-[9.5px]';
     this.metaLineEl.textContent = 'Wind 0.7 · Wet 0%';
     readoutBox.append(this.statusLineEl, this.metaLineEl);
+
+    this.atmoBoxEl = document.createElement('div');
+    this.atmoBoxEl.className = 'aq-readout mt-1 hidden flex-col gap-0.5 border-t border-white/15 pt-1 font-mono text-[8.5px] leading-tight opacity-85';
+    this.atmoLine1El = document.createElement('div');
+    this.atmoLine2El = document.createElement('div');
+    this.atmoLine3El = document.createElement('div');
+    this.atmoLine4El = document.createElement('div');
+    this.atmoBoxEl.append(this.atmoLine1El, this.atmoLine2El, this.atmoLine3El, this.atmoLine4El);
+    readoutBox.append(this.atmoBoxEl);
+
     readoutWrap.appendChild(readoutBox);
     this.panel.appendChild(readoutWrap);
 
@@ -246,6 +281,20 @@ export class WeatherPanel {
 
     this.statusLineEl.textContent = `${fmtKind(state.activeKind)} · ${precipText}`;
     this.metaLineEl.textContent = `Wind ${state.windSpeed.toFixed(1)} · Wet ${Math.round(state.wetness * 100)}%`;
+
+    if (state.atmosphere) {
+      const a = state.atmosphere;
+      const arrow = a.pressureTrend === 'rising' ? '↑' : a.pressureTrend === 'falling' ? '↓' : '→';
+      this.atmoBoxEl.classList.remove('hidden');
+      this.atmoBoxEl.classList.add('flex');
+      this.atmoLine1El.textContent = `${a.tempC.toFixed(1)}°C (aloft ${a.cloudBaseTempC.toFixed(0)}°C) · RH ${a.humidityPct}% · ${a.pressureHpa.toFixed(0)}hPa ${arrow}`;
+      this.atmoLine2El.textContent = `Sfc ${a.surfaceWindMps.toFixed(1)}m/s ${a.surfaceWindDir} · Hi ${a.highWindMps.toFixed(0)}m/s ${a.highWindDir} · Vis ${a.visibilityKm.toFixed(1)}km`;
+      this.atmoLine3El.textContent = `Cov ${a.cloudCoveragePct}% (${a.activeClouds}) · Mist ${a.mistPct}% · ${a.frontLabel}`;
+      this.atmoLine4El.textContent = `${a.regimeLabel} · ${a.activeLayers}`;
+    } else {
+      this.atmoBoxEl.classList.add('hidden');
+      this.atmoBoxEl.classList.remove('flex');
+    }
   }
 
   dispose(): void {

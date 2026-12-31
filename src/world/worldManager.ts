@@ -35,6 +35,7 @@ import type {
   ChoppableStumpCollider,
 } from './woodChoppingState';
 import type { WoodTextureLibrary } from './woodTextures';
+import type { AtmosphereInitParams, AtmosphereState } from './atmosphere';
 import { WeatherSystem, type WeatherState } from './weather';
 
 export interface WorldTextures {
@@ -59,6 +60,7 @@ export interface WorldFrameState {
   gladeAura: number;
   activeGladeId: number;
   skyAtmosphere: SkyAtmosphereState;
+  atmosphere: AtmosphereState;
 }
 
 export class WorldManager {
@@ -280,6 +282,21 @@ export class WorldManager {
     this.bakedTrees.setSunnyGlades([]);
   }
 
+  /**
+   * Initializes the full Atmosphere Simulation for a selected map, advances it forward
+   * in fast coarse steps, and pre-simulates the 3D cloud field to match before frame 1.
+   */
+  initializeAtmosphereForMap(
+    params: AtmosphereInitParams,
+    preSimulatedState?: AtmosphereState | null,
+  ): AtmosphereState {
+    const atmo = preSimulatedState
+      ? this.weather.adoptAtmosphereState(preSimulatedState, params.climate)
+      : this.weather.preSimulateForMap(params);
+    this.sky.preSimulateClouds(atmo, params.dayOfYear, params.latDeg, params.startHour);
+    return atmo;
+  }
+
   updateFrame(
     dt: number,
     elapsed: number,
@@ -291,7 +308,13 @@ export class WorldManager {
   ): WorldFrameState {
     this.clock.update(dt);
     const clock = this.clock.getState();
-    const weather = this.weather.update(dt);
+    const weather = this.weather.update(dt, {
+      dayOfYear: clock.dayOfYear,
+      hourLocal: clock.hour,
+      playerElevM: Math.max(0, cameraPos.y),
+      latDeg: origin.lat,
+    });
+    const atmosphere = this.weather.getAtmosphereState();
     const cel = computeCelestialState(origin.lat, origin.lon, clock.date, clock.hour, -2);
     const pal = samplePaletteByElevation(cel.sunElevationDeg, this.cfg.DAY_KEYFRAMES);
 
@@ -309,6 +332,8 @@ export class WorldManager {
       clock.hour,
       camera.quaternion,
       origin.lon,
+      clock.date,
+      atmosphere,
     );
     const hasBaked = this.bakedTrees.hasBakedMap();
     const forestOn = isTerrain && this.cfg.ENABLE_DENSE_FOREST;
@@ -404,6 +429,7 @@ export class WorldManager {
       gladeAura,
       activeGladeId: gladeSample.site?.id ?? -1,
       skyAtmosphere: this.sky.getAtmosphereState(),
+      atmosphere,
     };
   }
 

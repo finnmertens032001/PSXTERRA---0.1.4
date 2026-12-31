@@ -570,6 +570,10 @@ export interface GeneratedMapData {
   removedStoneKeys?: string[];
   /** Removed procedural tree sapling keys persisted with the map save. */
   removedSaplingKeys?: string[];
+  /** Random seed used to pre-simulate the starting atmosphere in the Map Generator. */
+  atmosphereSeed?: number;
+  /** Pre-simulated starting atmosphere state handed off directly from the Map Generator preview. */
+  initialAtmosphere?: import('../world/atmosphere').AtmosphereState;
   preview: MapPreviewData;
 }
 

@@ -177,10 +177,20 @@ describe('Natural flat-bottomed cloud silhouettes (no star / snowman artifacts)'
     }
   });
 
-  it('anchors impostor geometry at flat LCL base and avoids tall vertical puff ovals', () => {
+  it('anchors single camera-facing billboard impostor at flat LCL base with no crossed X-planes', () => {
     const cloudsSrc = readFileSync(resolve('src/world/sky/clouds.ts'), 'utf8');
-    expect(cloudsSrc).toContain('a.translate(0, 0.5, 0)');
+    expect(cloudsSrc).toContain('quad.translate(0, 0.5, 0)');
+    expect(cloudsSrc).not.toContain('rotateY(Math.PI * 0.5)');
+    expect(cloudsSrc).not.toContain('buildCrossImpostorGeometry');
     expect(cloudsSrc).not.toContain('clamp((h * 0.28) / (r * 0.58), 0.88, 1.28)');
     expect(cloudsSrc).not.toContain('clamp((h * 0.30) / (r * 0.50), 0.78, 1.18)');
+  });
+
+  it('uses viewMatrix-aligned parallel billboarding with overhead rounding so clouds directly overhead never pinwheel or snap', () => {
+    const cloudsSrc = readFileSync(resolve('src/world/sky/clouds.ts'), 'utf8');
+    expect(cloudsSrc).not.toContain('abs(toCam.y) > 0.94');
+    expect(cloudsSrc).toContain('vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);');
+    expect(cloudsSrc).toContain('vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);');
+    expect(cloudsSrc).toContain('effAspectY');
   });
 });

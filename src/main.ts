@@ -88,6 +88,7 @@ import {
 } from './world/tropicalParadiseBiome';
 import { computeTropicalParadiseAtmosphereProfile } from './world/tropicalParadiseFlora';
 import { UnderwaterFx } from './world/underwaterFx';
+import { formatCompassBearing } from './world/atmosphere';
 import { computeLocalSnowBlend, isWarmLowlandClimate } from './world/weather';
 import { WeatherFxSystem } from './world/weatherFx';
 import { WorldBorder } from './world/worldBorder';
@@ -1022,6 +1023,16 @@ const biomePanel = new BiomeTeleportPanel(hudRoot, {
 
 function refreshWeatherPanelState(): void {
   const ws = world.weather.getState();
+  const atmo = world.weather.getAtmosphereState();
+  const cStats = world.sky.getCloudStats();
+  const activeLayerParts: string[] = [];
+  if (atmo.layers.stratus > 0.14) activeLayerParts.push('St');
+  if (atmo.layers.stratocumulus > 0.14) activeLayerParts.push('Sc');
+  if (atmo.layers.cumulus > 0.14) activeLayerParts.push('Cu');
+  if (atmo.layers.altocumulus > 0.14) activeLayerParts.push('Ac');
+  if (atmo.layers.cirrus > 0.14) activeLayerParts.push('Ci');
+  if (atmo.layers.nimbostratus > 0.12) activeLayerParts.push('Ns');
+  if (atmo.layers.cumulonimbus > 0.12) activeLayerParts.push('Cb');
   weatherPanel.syncState({
     mode: ws.mode,
     activeKind: ws.activeKind,
@@ -1030,6 +1041,24 @@ function refreshWeatherPanelState(): void {
     localSnowFactor: ws.localSnowFactor,
     windSpeed: ws.windSpeed,
     wetness: ws.wetness,
+    atmosphere: {
+      tempC: atmo.temperatureC,
+      cloudBaseTempC: atmo.cloudBaseTempC,
+      humidityPct: Math.round(atmo.humidity * 100),
+      pressureHpa: atmo.pressureHpa,
+      pressureTrend: atmo.pressureTrend,
+      surfaceWindMps: atmo.winds.surface.speedMps,
+      surfaceWindDir: formatCompassBearing(atmo.winds.surface.bearingDeg),
+      highWindMps: atmo.winds.high.speedMps,
+      highWindDir: formatCompassBearing(atmo.winds.high.bearingDeg),
+      cloudCoveragePct: Math.round(atmo.cloudCoverage * 100),
+      visibilityKm: atmo.visibilityM / 1000,
+      mistPct: Math.round(atmo.mistFactor * 100),
+      frontLabel: atmo.frontLabel,
+      regimeLabel: atmo.regimeLabel,
+      activeLayers: activeLayerParts.length > 0 ? activeLayerParts.join('·') : 'None',
+      activeClouds: cStats.activeClouds,
+    },
   });
 }
 
@@ -1429,8 +1458,28 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   sharedUniforms.uTropicalVolcanic.value =
     tpActive > 0.01 ? lookupTropicalVolcanicFactor(data.params.lat, data.params.lon) : 0;
   const loadClimateKind = dominantClimateKind(estimateClimateWeights(data.params.lat, data.params.lon, 0.25));
-  world.weather.seedRng();
-  world.weather.resetAutoCycle(loadClimateKind);
+  const loadClock = world.clock.getState();
+  const atmoSeed =
+    data.atmosphereSeed !== undefined
+      ? data.atmosphereSeed
+      : mapSeed ^ ((Date.now() >>> 0) & 0x0fff);
+  world.weather.seedRng(atmoSeed);
+  world.initializeAtmosphereForMap(
+    {
+      seed: atmoSeed,
+      climate: loadClimateKind,
+      latDeg: data.params.lat,
+      lonDeg: data.params.lon,
+      meanElevM: (data.minElev + data.maxElev) * 0.5,
+      minElevM: data.minElev,
+      maxElevM: data.maxElev,
+      dayOfYear: loadClock.dayOfYear,
+      startHour: loadClock.hour,
+      snowEnabled: snowCfg.enabled,
+      baseSnowLineM: snowCfg.baseSnowLineM,
+    },
+    data.initialAtmosphere,
+  );
   world.vegetation.setSnowConfig(snowCfg.enabled, snowCfg.baseSnowLineM);
   const eco = data.ecology;
   const hasEcoMask = !!(eco && eco.warpedBiomeMask.length === eco.size * eco.size);
@@ -3077,7 +3126,12 @@ function renderWorldFrame(dtSim: number): void {
   fog.near = baseFogNear * 1.75 * (1 - canopyDim * 0.18);
   fog.far = baseFogFar * 1.08 * (1 - canopyDim * 0.12);
 
-  // Weather atmospheric haze: cool slate for rain/storm, icy pale blue-grey for snow, moody indigo for dry distant thunder
+  // Weather atmospheric haze, mist & visibility: driven coherently by AtmosphereState
+  const atmoSim = wf.atmosphere;
+  const mistClose = clamp(atmoSim.mistFactor * 0.72 + atmoSim.hazeFactor * 0.18, 0, 0.78);
+  const visScale = clamp(atmoSim.visibilityM / 18000, 0.28, 1.08);
+  fog.near *= lerp(1.0, 0.42, mistClose);
+  fog.far *= Math.min(lerp(1.0, 0.52, mistClose), Math.max(0.45, visScale));
   if (stormAmt > 0.01 || snowPrecip > 0.01 || fogBoost > 0.01) {
     const snowHazeMix = clamp(localSnow * (0.4 + snowPrecip * 0.6), 0, 1);
     const isDryThunder = wState.activeKind === 'distant_thunder';
@@ -3087,8 +3141,8 @@ function renderWorldFrame(dtSim: number): void {
     fog.color.lerp(_stormBlendFog, fogTintMix);
     fog.near *= 1 - fogBoost * 0.56;
     fog.far *= 1 - fogBoost * (0.42 + snowPrecip * 0.14);
-    fog.far = Math.max(fog.near + 45, fog.far);
   }
+  fog.far = Math.max(fog.near + 45, fog.far);
 
   _nightAmbientSky.setHex(nightLight.ambientSkyHex);
   _nightAmbientGround.setHex(nightLight.ambientGroundHex);
@@ -3111,8 +3165,12 @@ function renderWorldFrame(dtSim: number): void {
   }
   sun.color.setHex(lerpHex(pal.lightColor, atmo.lightColorHex, atmo.twilightWeight));
   const effSunInt = lerp(pal.lightIntensity, nightLight.moonLightIntensity, nf);
+  const overheadCloud = CONFIG.ENABLE_CLOUDS
+    ? world.sky.sampleOverheadCloudDensity(_playerVec.x, _playerVec.z)
+    : 0;
+  const overheadDim = 1 - overheadCloud * 0.34 * (1 - nf * 0.65);
   const stormSunAtten = 1 - clamp(stormAmt * 0.72 + wState.precipAmount * 0.35, 0, 0.88);
-  sun.intensity = effSunInt * userOptions.picture.sun * (1 - canopyDim * 0.28) * stormSunAtten;
+  sun.intensity = effSunInt * userOptions.picture.sun * (1 - canopyDim * 0.28) * stormSunAtten * overheadDim;
 
   // Lightning flash briefly illuminates sky, fog, ambient, and ground
   if (flash > 0.01 && !camUnderwater) {

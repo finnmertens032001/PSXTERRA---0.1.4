@@ -33,6 +33,28 @@ import {
 } from '../world/biomeEcology';
 import { computeSnowRgb, evaluateSnowAt } from '../world/snowZones';
 import { fbm2D } from '../core/noise';
+import type { AtmosphereState } from '../world/atmosphere';
+import { buildCirrusStreakTex, buildCloudPuffImpostorTex } from '../world/sky/cloudTextures';
+
+interface PreviewCloudPiece {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  layer: 'low' | 'mid' | 'high';
+  billboard: boolean;
+  wrapHalf: number;
+  seedPhase: number;
+}
+
+interface PreviewPrecipState {
+  points: THREE.Points;
+  velocities: Float32Array;
+  baseY: number;
+  topY: number;
+  halfSpan: number;
+  isSnow: boolean;
+}
 
 export class Preview3D {
   private readonly container: HTMLElement;
@@ -50,6 +72,17 @@ export class Preview3D {
   private highlightGroup: THREE.Group;
   private highlightMat: THREE.MeshBasicMaterial;
   private northGroup: THREE.Group | null = null;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly cloudPreviewGroup: THREE.Group;
+  private cloudImpostorTex: THREE.DataTexture | null = null;
+  private cirrusTex: THREE.DataTexture | null = null;
+  private cloudPieces: PreviewCloudPiece[] = [];
+  private cloudDisposables: Array<THREE.BufferGeometry | THREE.Material> = [];
+  private precipState: PreviewPrecipState | null = null;
+  private cloudPreviewEnabled = false;
+  private previewAtmosphere: AtmosphereState | null = null;
+  private lastTickMs = 0;
   private riverMat: THREE.MeshLambertMaterial;
   private seaMat: THREE.MeshBasicMaterial;
   private lastPreviewData: MapPreviewData | null = null;
@@ -107,10 +140,13 @@ export class Preview3D {
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 10, 40000);
 
-    const hemi = new THREE.HemisphereLight(0xd9e4f5, 0x453f34, 1.15);
-    const sun = new THREE.DirectionalLight(0xfff0d1, 1.35);
-    sun.position.set(0.65, 1.0, -0.55);
-    this.scene.add(hemi, sun);
+    this.hemiLight = new THREE.HemisphereLight(0xd9e4f5, 0x453f34, 1.15);
+    this.sunLight = new THREE.DirectionalLight(0xfff0d1, 1.35);
+    this.sunLight.position.set(0.65, 1.0, -0.55);
+    this.scene.add(this.hemiLight, this.sunLight);
+    this.cloudPreviewGroup = new THREE.Group();
+    this.cloudPreviewGroup.visible = false;
+    this.scene.add(this.cloudPreviewGroup);
 
     this.riverMat = new THREE.MeshLambertMaterial({
       color: 0x3b7fb5,
@@ -529,6 +565,363 @@ export class Preview3D {
       this.northGroup.position.y = preview.minElev + (preview.maxElev - preview.minElev) * 0.12;
     }
     this.rebuildSelectionHighlight();
+    if (this.cloudPreviewEnabled && this.previewAtmosphere) {
+      this.rebuildCloudPreview();
+    }
+  }
+
+  /** Enables or updates the live 3D PS1 cloud & weather preview layer over the map. */
+  setCloudPreview(
+    enabled: boolean,
+    atmosphere: AtmosphereState | null,
+  ): void {
+    this.cloudPreviewEnabled = enabled;
+    this.previewAtmosphere = atmosphere;
+    if (!enabled || !atmosphere) {
+      this.clearCloudPreview();
+      this.restoreDefaultMood();
+      return;
+    }
+    this.rebuildCloudPreview();
+  }
+
+  private restoreDefaultMood(): void {
+    this.scene.background = new THREE.Color(0x0f2536);
+    this.scene.fog = null;
+    this.hemiLight.color.setHex(0xd9e4f5);
+    this.hemiLight.groundColor.setHex(0x453f34);
+    this.hemiLight.intensity = 1.15;
+    this.sunLight.color.setHex(0xfff0d1);
+    this.sunLight.intensity = 1.35;
+  }
+
+  private clearCloudPreview(): void {
+    this.cloudPreviewGroup.visible = false;
+    while (this.cloudPreviewGroup.children.length > 0) {
+      this.cloudPreviewGroup.remove(this.cloudPreviewGroup.children[0]);
+    }
+    for (const d of this.cloudDisposables) d.dispose();
+    this.cloudDisposables = [];
+    this.cloudPieces = [];
+    this.precipState = null;
+  }
+
+  private createImpostorTileGeometry(tileIdx: number): THREE.PlaneGeometry {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    // Shift base to y=0 so flat-bottomed clouds sit cleanly at their altitude
+    geo.translate(0, 0.5, 0);
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const tx = tileIdx % 2;
+    const ty = Math.floor(tileIdx / 2);
+    const u0 = tx * 0.5 + 0.008;
+    const u1 = (tx + 1) * 0.5 - 0.008;
+    const v0 = ty * 0.5 + 0.008;
+    const v1 = (ty + 1) * 0.5 - 0.008;
+    uv.setXY(0, u0, v1);
+    uv.setXY(1, u1, v1);
+    uv.setXY(2, u0, v0);
+    uv.setXY(3, u1, v0);
+    uv.needsUpdate = true;
+    return geo;
+  }
+
+  private rebuildCloudPreview(): void {
+    this.clearCloudPreview();
+    const atmo = this.previewAtmosphere;
+    const preview = this.lastPreviewData;
+    if (!this.cloudPreviewEnabled || !atmo || !preview) {
+      this.restoreDefaultMood();
+      return;
+    }
+
+    if (!this.cloudImpostorTex) {
+      this.cloudImpostorTex = buildCloudPuffImpostorTex(64);
+      this.cloudImpostorTex.magFilter = THREE.NearestFilter;
+      this.cloudImpostorTex.minFilter = THREE.NearestFilter;
+    }
+    if (!this.cirrusTex) {
+      this.cirrusTex = buildCirrusStreakTex(256);
+      this.cirrusTex.magFilter = THREE.NearestFilter;
+      this.cirrusTex.minFilter = THREE.NearestFilter;
+      this.cirrusTex.wrapS = THREE.RepeatWrapping;
+      this.cirrusTex.wrapT = THREE.RepeatWrapping;
+    }
+
+    const sizeM = Math.max(1000, preview.sizeM);
+    const half = sizeM * 0.5;
+    const elevSpan = Math.max(90, preview.maxElev - preview.minElev);
+    const lowBaseY = preview.maxElev + sizeM * 0.075;
+    const midBaseY = preview.maxElev + sizeM * 0.16;
+    const highBaseY = preview.maxElev + sizeM * 0.25;
+    const wrapHalf = half * 0.96;
+
+    // 1. Atmospheric sky tint, sunlight dimming, and subtle mist/storm fog
+    const cov = clamp(atmo.cloudCoverage, 0, 1);
+    const storm = clamp(atmo.stormPotential, 0, 1);
+    const mist = clamp(atmo.mistFactor, 0, 1);
+    const snowF = clamp(atmo.snowFraction, 0, 1);
+    const precip = clamp(atmo.precipPotential, 0, 1);
+
+    const skyCol = new THREE.Color(0x3a6fa8);
+    const overcastCol = new THREE.Color(0x7d8b99);
+    const snowCol = new THREE.Color(0xa6b2bf);
+    const stormCol = new THREE.Color(0x273242);
+    const mistCol = new THREE.Color(0xbac6d1);
+
+    skyCol.lerp(overcastCol, cov * 0.72);
+    skyCol.lerp(snowCol, snowF * cov * 0.45);
+    skyCol.lerp(stormCol, storm * 0.72);
+    skyCol.lerp(mistCol, mist * 0.45);
+    this.scene.background = skyCol;
+
+    const fogStrength = clamp(mist * 0.65 + precip * 0.42 + storm * 0.25, 0, 0.9);
+    if (fogStrength > 0.06) {
+      const fogDensity = (0.000018 + fogStrength * 0.000055) * (7000 / sizeM);
+      this.scene.fog = new THREE.FogExp2(skyCol.getHex(), fogDensity);
+    } else {
+      this.scene.fog = null;
+    }
+
+    const sunDim = clamp(1 - cov * 0.45 - storm * 0.35 - precip * 0.20, 0.35, 1.0);
+    this.hemiLight.intensity = 1.15 * clamp(0.85 + (1 - storm) * 0.2, 0.65, 1.15);
+    this.sunLight.intensity = 1.35 * sunDim;
+    this.sunLight.color.setHex(0xfff0d1).lerp(new THREE.Color(0xbfc9d9), clamp(cov * 0.65 + storm * 0.3, 0, 0.9));
+
+    // Deterministic seeded RNG from atmosphere seed
+    let rng = (atmo.seed || 4111) >>> 0;
+    const rand = () => {
+      rng = (rng * 1664525 + 1013904223) >>> 0;
+      return rng / 4294967296;
+    };
+
+    // Cloud tint colors driven by storminess & snow phase
+    const litBase = new THREE.Color(0xf4f7fb)
+      .lerp(new THREE.Color(0xc5ced8), cov * 0.38)
+      .lerp(new THREE.Color(0x6c7788), storm * 0.68)
+      .lerp(new THREE.Color(0xdde6f0), snowF * 0.35);
+
+    // Build shared tile geometries (no X-crossed impostors — clean single Y-billboards!)
+    const tileGeos = [
+      this.createImpostorTileGeometry(0), // fair-weather cumulus
+      this.createImpostorTileGeometry(1), // stratocumulus roll
+      this.createImpostorTileGeometry(2), // cumulonimbus / anvil
+      this.createImpostorTileGeometry(3), // altocumulus / lenticular
+    ];
+    for (const g of tileGeos) this.cloudDisposables.push(g);
+
+    const makeCloudMat = (opacity: number, tint: THREE.Color) => {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.cloudImpostorTex,
+        color: tint,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        alphaTest: 0.06,
+      });
+      this.cloudDisposables.push(mat);
+      return mat;
+    };
+
+    const spawnCluster = (
+      tileIdx: number,
+      count: number,
+      layer: 'low' | 'mid' | 'high',
+      yMin: number,
+      yMax: number,
+      wMin: number,
+      wMax: number,
+      hRatio: number,
+      opacity: number,
+      tint: THREE.Color,
+      spreadFrac = 0.88,
+    ) => {
+      if (count <= 0) return;
+      const mat = makeCloudMat(opacity, tint);
+      const geo = tileGeos[tileIdx];
+      for (let i = 0; i < count; i++) {
+        const mesh = new THREE.Mesh(geo, mat);
+        const w = (wMin + rand() * (wMax - wMin)) * sizeM;
+        const h = w * hRatio * (0.8 + rand() * 0.4);
+        const bx = (rand() * 2 - 1) * half * spreadFrac;
+        const bz = (rand() * 2 - 1) * half * spreadFrac;
+        const by = yMin + rand() * (yMax - yMin);
+        mesh.position.set(bx, by, bz);
+        mesh.scale.set(w, h, 1);
+        this.cloudPreviewGroup.add(mesh);
+        this.cloudPieces.push({
+          mesh,
+          baseX: bx,
+          baseY: by,
+          baseZ: bz,
+          layer,
+          billboard: true,
+          wrapHalf,
+          seedPhase: rand() * Math.PI * 2,
+        });
+      }
+    };
+
+    // 2. Low valley mist / stratus wisps
+    const stratusAmount = clamp(Math.max(atmo.layers.stratus, atmo.mistFactor * 1.1), 0, 1);
+    if (stratusAmount > 0.08) {
+      const mistTint = new THREE.Color(0xd9e3ec).lerp(new THREE.Color(0x9eaab8), storm * 0.35);
+      const count = Math.round(3 + stratusAmount * 8);
+      spawnCluster(
+        1,
+        count,
+        'low',
+        preview.minElev + elevSpan * 0.12,
+        preview.minElev + elevSpan * 0.42,
+        0.24,
+        0.42,
+        0.22,
+        clamp(0.18 + stratusAmount * 0.24, 0.18, 0.40),
+        mistTint,
+        0.78,
+      );
+    }
+
+    // 3. Fair-weather Cumulus puffs (kept semi-transparent so terrain stays easy to read)
+    const cuAmt = atmo.layers.cumulus;
+    if (cuAmt > 0.06) {
+      const count = Math.round(3 + cuAmt * 12);
+      spawnCluster(
+        0,
+        count,
+        'low',
+        lowBaseY,
+        lowBaseY + sizeM * 0.055,
+        0.14,
+        0.27,
+        0.42,
+        clamp(0.42 + cov * 0.24, 0.40, 0.68),
+        litBase,
+        0.86,
+      );
+    }
+
+    // 4. Broad Stratocumulus rolls
+    const scAmt = Math.max(atmo.layers.stratocumulus, atmo.layers.nimbostratus);
+    if (scAmt > 0.10) {
+      const scTint = litBase.clone().lerp(new THREE.Color(0x4a5566), clamp(atmo.layers.nimbostratus * 0.75 + storm * 0.4, 0, 0.85));
+      const count = Math.round(2 + scAmt * 10);
+      spawnCluster(
+        1,
+        count,
+        'low',
+        lowBaseY + sizeM * 0.015,
+        lowBaseY + sizeM * 0.075,
+        0.26,
+        0.46,
+        0.28,
+        clamp(0.32 + scAmt * 0.26, 0.30, 0.58),
+        scTint,
+        0.88,
+      );
+    }
+
+    // 5. Towering Cumulonimbus / storm anvil silhouettes
+    const cbAmt = Math.max(atmo.layers.cumulonimbus, storm > 0.35 ? storm * 0.7 : 0);
+    if (cbAmt > 0.10) {
+      const cbTint = new THREE.Color(0x525d6e).lerp(new THREE.Color(0x2d3544), storm * 0.65);
+      const count = Math.max(1, Math.round(1 + cbAmt * 5));
+      spawnCluster(
+        2,
+        count,
+        'mid',
+        lowBaseY,
+        lowBaseY + sizeM * 0.04,
+        0.28,
+        0.44,
+        0.58,
+        clamp(0.56 + storm * 0.20, 0.52, 0.76),
+        cbTint,
+        0.72,
+      );
+    }
+
+    // 6. Altocumulus / lenticular mid-altitude puffs
+    const acAmt = atmo.layers.altocumulus;
+    if (acAmt > 0.08) {
+      const count = Math.round(2 + acAmt * 9);
+      spawnCluster(
+        3,
+        count,
+        'mid',
+        midBaseY,
+        midBaseY + sizeM * 0.045,
+        0.18,
+        0.34,
+        0.22,
+        clamp(0.28 + acAmt * 0.24, 0.26, 0.50),
+        litBase.clone().lerp(new THREE.Color(0xffffff), 0.18),
+        0.92,
+      );
+    }
+
+    // 7. High wispy Cirrus flat streak deck (translucent so orbit view reads terrain cleanly)
+    const ciAmt = atmo.layers.cirrus;
+    if (ciAmt > 0.08) {
+      const ciGeo = new THREE.PlaneGeometry(sizeM * 1.12, sizeM * 1.12);
+      ciGeo.rotateX(-Math.PI / 2);
+      const ciMat = new THREE.MeshBasicMaterial({
+        map: this.cirrusTex,
+        color: new THREE.Color(0xf0f6ff).lerp(new THREE.Color(0x9eaaba), storm * 0.4),
+        transparent: true,
+        opacity: clamp(0.16 + ciAmt * 0.28, 0.16, 0.44),
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      this.cloudDisposables.push(ciGeo, ciMat);
+      const ciMesh = new THREE.Mesh(ciGeo, ciMat);
+      ciMesh.position.set(0, highBaseY, 0);
+      ciMesh.rotation.y = Math.atan2(atmo.winds.high.dirX, atmo.winds.high.dirZ);
+      this.cloudPreviewGroup.add(ciMesh);
+      this.cloudPieces.push({
+        mesh: ciMesh,
+        baseX: 0,
+        baseY: highBaseY,
+        baseZ: 0,
+        layer: 'high',
+        billboard: false,
+        wrapHalf: half * 1.2,
+        seedPhase: 0,
+      });
+    }
+
+    // 8. Soft rain or snow particle hint when precipitation is active
+    if (precip > 0.10) {
+      const isSnow = snowF > 0.5;
+      const count = Math.round(140 + precip * 340);
+      const positions = new Float32Array(count * 3);
+      const velocities = new Float32Array(count);
+      const topY = lowBaseY + sizeM * 0.02;
+      const baseY = preview.minElev;
+      const halfSpan = half * 0.85;
+      for (let i = 0; i < count; i++) {
+        positions[i * 3] = (rand() * 2 - 1) * halfSpan;
+        positions[i * 3 + 1] = baseY + rand() * (topY - baseY);
+        positions[i * 3 + 2] = (rand() * 2 - 1) * halfSpan;
+        velocities[i] = isSnow ? sizeM * (0.045 + rand() * 0.03) : sizeM * (0.28 + rand() * 0.14);
+      }
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const pMat = new THREE.PointsMaterial({
+        color: isSnow ? 0xf2f7ff : 0xa9c5e0,
+        size: isSnow ? sizeM * 0.011 : sizeM * 0.008,
+        transparent: true,
+        opacity: isSnow ? 0.72 : 0.48,
+        depthWrite: false,
+        sizeAttenuation: true,
+      });
+      this.cloudDisposables.push(pGeo, pMat);
+      const pts = new THREE.Points(pGeo, pMat);
+      this.cloudPreviewGroup.add(pts);
+      this.precipState = { points: pts, velocities, baseY, topY, halfSpan, isSnow };
+    }
+
+    this.cloudPreviewGroup.visible = true;
   }
 
   /** Renders the exact baked 16 m tree impostor blocks matching the game world 1:1. */
@@ -697,9 +1090,12 @@ export class Preview3D {
   }
 
   private startLoop(): void {
-    const tick = () => {
+    this.lastTickMs = performance.now();
+    const tick = (now: number) => {
       if (this.disposed) return;
       this.rafId = requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTickMs) * 0.001));
+      this.lastTickMs = now;
       const size = Math.max(1000, this.currentSizeM);
       const radius = size * this.distNorm;
       const cosP = Math.cos(this.pitch);
@@ -709,6 +1105,57 @@ export class Preview3D {
         Math.cos(this.yaw) * cosP * radius,
       );
       this.camera.lookAt(0, this.centerY, 0);
+
+      // Animate drifting PS1 clouds & precipitation when Cloud Preview is active
+      if (this.cloudPreviewEnabled && this.cloudPreviewGroup.visible && this.previewAtmosphere) {
+        const atmo = this.previewAtmosphere;
+        const speedScale = size * 0.0085;
+        for (let i = 0; i < this.cloudPieces.length; i++) {
+          const p = this.cloudPieces[i];
+          const w = p.layer === 'high' ? atmo.winds.high : p.layer === 'mid' ? atmo.winds.mid : atmo.winds.low;
+          if (p.billboard) {
+            p.baseX += w.dirX * w.speedNorm * speedScale * dt;
+            p.baseZ += w.dirZ * w.speedNorm * speedScale * dt;
+            if (p.baseX > p.wrapHalf) p.baseX -= p.wrapHalf * 2;
+            if (p.baseX < -p.wrapHalf) p.baseX += p.wrapHalf * 2;
+            if (p.baseZ > p.wrapHalf) p.baseZ -= p.wrapHalf * 2;
+            if (p.baseZ < -p.wrapHalf) p.baseZ += p.wrapHalf * 2;
+            p.mesh.position.set(
+              p.baseX,
+              p.baseY + Math.sin(now * 0.0005 + p.seedPhase) * size * 0.0025,
+              p.baseZ,
+            );
+            // Single Y-axis camera-facing billboard (zero X-crossed impostors)
+            const ang = Math.atan2(this.camera.position.x - p.baseX, this.camera.position.z - p.baseZ);
+            p.mesh.rotation.set(0, ang, 0);
+          } else if (this.cirrusTex) {
+            this.cirrusTex.offset.x += w.dirX * 0.006 * w.speedNorm * dt;
+            this.cirrusTex.offset.y += w.dirZ * 0.006 * w.speedNorm * dt;
+          }
+        }
+
+        if (this.precipState) {
+          const ps = this.precipState;
+          const posAttr = ps.points.geometry.getAttribute('position') as THREE.BufferAttribute;
+          const arr = posAttr.array as Float32Array;
+          const w = atmo.winds.surface;
+          const windX = w.dirX * w.speedNorm * size * (ps.isSnow ? 0.018 : 0.012) * dt;
+          const windZ = w.dirZ * w.speedNorm * size * (ps.isSnow ? 0.018 : 0.012) * dt;
+          for (let i = 0; i < ps.velocities.length; i++) {
+            const idx = i * 3;
+            arr[idx] += windX;
+            arr[idx + 1] -= ps.velocities[i] * dt;
+            arr[idx + 2] += windZ;
+            if (arr[idx + 1] < ps.baseY) arr[idx + 1] = ps.topY;
+            if (arr[idx] > ps.halfSpan) arr[idx] -= ps.halfSpan * 2;
+            if (arr[idx] < -ps.halfSpan) arr[idx] += ps.halfSpan * 2;
+            if (arr[idx + 2] > ps.halfSpan) arr[idx + 2] -= ps.halfSpan * 2;
+            if (arr[idx + 2] < -ps.halfSpan) arr[idx + 2] += ps.halfSpan * 2;
+          }
+          posAttr.needsUpdate = true;
+        }
+      }
+
       this.renderer.render(this.scene, this.camera);
 
       if (this.northGroup && this.currentSizeM > 0) {
@@ -779,6 +1226,11 @@ export class Preview3D {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('wheel', this.onWheel);
+    this.clearCloudPreview();
+    this.cloudImpostorTex?.dispose();
+    this.cloudImpostorTex = null;
+    this.cirrusTex?.dispose();
+    this.cirrusTex = null;
     this.clearHighlightGroup();
     this.clearMeshes();
     this.riverMat.dispose();
