@@ -26,6 +26,7 @@ import { computeGoldenHourFactor, sampleSunnyGladeBlend, type SunnyGladeSite } f
 import { SunnyGladeFx } from './sunnyGladeFx';
 import { GameClock, type ClockState } from './timeOfDay';
 import { VegetationSystem, type LogCollider, type TrunkCollider, type VegetationCounts } from './vegetation';
+import { LivingGrassSystem } from './livingGrassRenderer';
 import type { DecodedBakedTree } from '../terrain/bakedTrees';
 import type { TorchRockCollider, TorchStumpCollider, TorchTreeCollider } from './torchPlacement';
 import type {
@@ -68,6 +69,7 @@ export class WorldManager {
   readonly weather: WeatherSystem;
   readonly sky: SkySystem;
   readonly vegetation: VegetationSystem;
+  readonly livingGrass: LivingGrassSystem;
   readonly bakedTrees: BakedTreeRenderer;
   readonly blobShadows: BlobShadowSystem;
   private readonly birds: BirdFlock;
@@ -95,6 +97,8 @@ export class WorldManager {
     this.weather.seedRng();
     this.sky = new SkySystem(scene, tex.sky);
     this.vegetation = new VegetationSystem(scene, tex.foliage, tex.bark, sampler, cfg, tex.props.boulder, woodLib);
+    this.vegetation.setSuppressFlatGrass(true);
+    this.livingGrass = new LivingGrassSystem(scene, sampler);
     this.bakedTrees = new BakedTreeRenderer(scene, tex.foliage, tex.bark, sampler);
     this.vegetation.setTreeObstacleProvider((px, pz, rad, out) => {
       if (this.bakedTrees.hasBakedMap()) {
@@ -118,6 +122,7 @@ export class WorldManager {
 
   setTerrainMode(isTerrain: boolean): void {
     this.vegetation.setVisible(isTerrain);
+    this.livingGrass.setVisible(isTerrain);
     this.bakedTrees.setVisible(isTerrain);
   }
 
@@ -265,6 +270,7 @@ export class WorldManager {
 
   setSunnyGlades(sites: ReadonlyArray<SunnyGladeSite>): void {
     this.vegetation.setSunnyGlades(sites);
+    this.livingGrass.setSunnyGlades(sites);
     this.bakedTrees.setSunnyGlades(sites);
   }
 
@@ -276,8 +282,10 @@ export class WorldManager {
     this.waterSampleProvider = null;
     this.vegetation.setWaterExclusion(null);
     this.vegetation.clear();
+    this.livingGrass.clear();
     this.vegetation.setUndergrowthOnly(false);
     this.vegetation.setSunnyGlades([]);
+    this.livingGrass.setSunnyGlades([]);
     this.bakedTrees.clear();
     this.bakedTrees.setSunnyGlades([]);
   }
@@ -402,6 +410,16 @@ export class WorldManager {
     const goldenHourFactor = computeGoldenHourFactor(cel.sunElevationDeg);
     this.vegetation.setGladeGoldenFactor(goldenHourFactor);
     this.bakedTrees.setGladeGoldenFactor(goldenHourFactor);
+    this.livingGrass.syncAtmosphere(
+      elapsed,
+      weather.windDirX,
+      weather.windDirZ,
+      weather.windSpeed,
+      atmosphere.gust,
+      weather.wetness,
+      goldenHourFactor * (1 - clamp(weather.stormIntensity * 0.85, 0, 1)),
+    );
+    this.livingGrass.update(camera, cameraPos);
     const glades = this.vegetation.getSunnyGlades();
     const gladeSample = isTerrain
       ? sampleSunnyGladeBlend(cameraPos.x, cameraPos.z, glades)
@@ -436,6 +454,7 @@ export class WorldManager {
   dispose(): void {
     this.sky.dispose();
     this.vegetation.dispose();
+    this.livingGrass.dispose();
     this.bakedTrees.dispose();
     this.blobShadows.dispose();
     this.birds.dispose();

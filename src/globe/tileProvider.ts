@@ -8,7 +8,13 @@
 import { tileKey, type TileCoord } from '../core/geo';
 import { clamp, lerp } from '../core/math';
 import { LruCache, openTileIdb, type SimpleIdbCache } from '../data/cache';
-import { decodeTerrariumRgba, sampleDemBilinear, terrariumUrl } from '../data/elevation';
+import {
+  decodeTerrariumRgba,
+  sampleDemBilinear,
+  sanitizeDemHeightsInPlace,
+  terrariumUrl,
+  validateDemTileData,
+} from '../data/elevation';
 import { createBrowserImageDecoder, esriImageryUrl } from '../data/imagery';
 import type { DemTile, ImageDecoder, RgbaImage } from '../data/types';
 import { bayerThreshold } from '../style/dither';
@@ -326,9 +332,22 @@ export class GlobeTileProvider {
           const idb = await this.idbPromise;
           if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
           const hit = await idb?.get<DemTile>('dem', key);
-          if (hit && hit.heights && hit.heights.length === hit.width * hit.height) return hit;
+          if (hit) {
+            const val = validateDemTileData(hit.heights, hit.width, hit.height);
+            if (val.valid) {
+              if (val.invalidCount > 0) {
+                sanitizeDemHeightsInPlace(hit.heights, hit.width, hit.height);
+              }
+              return hit;
+            }
+          }
         }
         const img = await this.decoder.decodeUrl(terrariumUrl(norm.z, norm.x, norm.y), signal);
+        const heights = decodeTerrariumRgba(img);
+        const val = validateDemTileData(heights, img.width, img.height);
+        if (!val.valid) {
+          throw new Error(`Invalid/nodata DEM tile ${key}: ${val.reason ?? 'unknown'}`);
+        }
         const dem: DemTile = {
           key,
           z: norm.z,
@@ -336,7 +355,7 @@ export class GlobeTileProvider {
           y: norm.y,
           width: img.width,
           height: img.height,
-          heights: decodeTerrariumRgba(img),
+          heights,
         };
         if (this.idbPromise) {
           void this.idbPromise.then((idb) => idb?.put('dem', key, dem));

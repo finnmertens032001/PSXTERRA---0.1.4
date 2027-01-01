@@ -1494,6 +1494,7 @@ export class VegetationSystem {
   private undergrowthOnly = false;
   private qualityDensityScale = 1.0;
   private qualityRadiusScale = 1.0;
+  private suppressFlatGrass = false;
 
   private readonly uniforms: BandUniforms = {
     uWindTime: { value: 0 },
@@ -2142,6 +2143,11 @@ export class VegetationSystem {
     if (this.undergrowthOnly === on) return;
     this.undergrowthOnly = on;
     this.invalidateCells();
+  }
+
+  /** Suppresses legacy near crossed-plane meadow grass cards when the 3D LivingGrassSystem is active. */
+  setSuppressFlatGrass(on: boolean): void {
+    this.suppressFlatGrass = on;
   }
 
   setQualityScale(densityScale: number, radiusScale: number): void {
@@ -3972,10 +3978,12 @@ export class VegetationSystem {
       undergrowthUsed += this.appendBucket(this.nearBushes, c.bushes, undefined, c.bushesCol);
       undergrowthUsed += this.appendBucket(this.nearFerns, c.ferns, undefined, c.fernsCol);
       undergrowthUsed += this.appendBucket(this.nearFernsShade, c.fernsShade, undefined, c.fernsShadeCol);
-      undergrowthUsed += this.appendBucket(this.nearGrass, c.grass, undefined, c.grassCol);
-      undergrowthUsed += this.appendBucket(this.nearBroadGrass, c.broadGrass, undefined, c.broadGrassCol);
-      undergrowthUsed += this.appendBucket(this.nearTallGrass, c.tallGrass, undefined, c.tallGrassCol);
-      undergrowthUsed += this.appendBucket(this.nearDryTufts, c.dryTufts, undefined, c.dryTuftsCol);
+      if (!this.suppressFlatGrass) {
+        undergrowthUsed += this.appendBucket(this.nearGrass, c.grass, undefined, c.grassCol);
+        undergrowthUsed += this.appendBucket(this.nearBroadGrass, c.broadGrass, undefined, c.broadGrassCol);
+        undergrowthUsed += this.appendBucket(this.nearTallGrass, c.tallGrass, undefined, c.tallGrassCol);
+        undergrowthUsed += this.appendBucket(this.nearDryTufts, c.dryTufts, undefined, c.dryTuftsCol);
+      }
       undergrowthUsed += this.appendBucket(this.nearWildflowers, c.wildflowers, undefined, c.wildflowersCol);
       undergrowthUsed += this.appendBucket(this.nearWildflowersCool, c.wildflowersCool, undefined, c.wildflowersCoolCol);
       undergrowthUsed += this.appendBucket(this.nearStones, c.stones);

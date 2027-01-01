@@ -423,4 +423,33 @@ describe('DEM safety, vertical wall prevention, and continuity diagnostics', () 
     expect(diag.seamJumps.length).toBe(0);
     expect(diag.degraded).toBe(false);
   });
+
+  it('decodes deep ocean bathymetry validly without turning ocean tiles into NaN', async () => {
+    const w = 16;
+    const h = 16;
+    const ocean = new Float32Array(w * h);
+    for (let i = 0; i < ocean.length; i++) {
+      // Mix typical abyssal plain (-4200 m) and deep trench (-10984 m)
+      ocean[i] = i % 2 === 0 ? -4200 : -10984;
+    }
+    const img = encodeTerrariumRgba(ocean, w, h);
+    const { heights: raw, invalidCount } = decodeTerrariumRgbaWithStats(img);
+    expect(invalidCount).toBe(0);
+    expect(raw[0]).toBeCloseTo(-4200, 0);
+    expect(raw[1]).toBeCloseTo(-10984, 0);
+    const decoded = decodeTerrariumRgba(img);
+    expect(validateDemTileData(decoded, w, h).valid).toBe(true);
+
+    // Zero-filled (0,0,0,255) Terrarium nodata (-32768 m) must still be rejected
+    const zeroData = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) zeroData[i * 4 + 3] = 255;
+    const nodataImg: RgbaImage = { width: w, height: h, data: zeroData };
+    const nodataStats = decodeTerrariumRgbaWithStats(nodataImg);
+    expect(nodataStats.invalidCount).toBe(w * h);
+    const nodataDecoder: ImageDecoder = {
+      decodeImage: async () => nodataImg,
+      decodeUrl: async () => nodataImg,
+    };
+    await expect(fetchDemTile({ z: 2, x: 0, y: 2 }, nodataDecoder)).rejects.toThrow(/Corrupt|nodata/i);
+  });
 });

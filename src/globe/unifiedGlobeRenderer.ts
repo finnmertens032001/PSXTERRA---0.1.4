@@ -929,11 +929,12 @@ export class UnifiedGlobeRenderer {
           let elevM = 0;
           if (demMatch) {
             const { tile, match } = demMatch;
-            elevM = sampleDemBilinear(
+            const sampled = sampleDemBilinear(
               tile,
               clamp(match.uOffset + u * match.uvScale, 0, 1),
               clamp(match.vOffset + v * match.uvScale, 0, 1),
             );
+            elevM = Number.isFinite(sampled) ? sampled : 0;
           }
           if (elevM > maxElev) maxElev = elevM;
           // Subtle visual relief floor for ocean bathymetry so continents sit cleanly above seas
@@ -983,11 +984,12 @@ export class UnifiedGlobeRenderer {
         const u = (px + 0.5) / texRes;
         if (demMatch) {
           const { tile, match } = demMatch;
-          elevBuf[rowOff + px] = sampleDemBilinear(
+          const sampled = sampleDemBilinear(
             tile,
             clamp(match.uOffset + u * match.uvScale, 0, 1),
             clamp(match.vOffset + v * match.uvScale, 0, 1),
           );
+          elevBuf[rowOff + px] = Number.isFinite(sampled) ? sampled : -1800;
         } else {
           elevBuf[rowOff + px] = -1800;
         }
@@ -1072,6 +1074,7 @@ export class UnifiedGlobeRenderer {
       const dem = this.tiles.peekDem(z, tx, ty);
       if (dem) {
         const h = sampleDemBilinear(dem, fx - Math.floor(fx), fy - ty);
+        if (!Number.isFinite(h)) return 0;
         return h <= 0.5 ? 0 : h;
       }
     }

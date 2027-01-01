@@ -136,7 +136,7 @@ import type {
   TorchTreeCollider,
 } from './world/torchPlacement';
 import type { PhysicsCylinderObstacle } from './world/physicsState';
-import type { LogCollider, TrunkCollider } from './world/vegetation';
+import type { GroundContext, LogCollider, TrunkCollider } from './world/vegetation';
 import { ChopProgressBar } from './ui/chopProgressBar';
 import { WoodChoppingSystem } from './world/woodChopping';
 import { createWoodTextureLibrary } from './world/woodTextures';
@@ -390,6 +390,8 @@ let _physicsTreesDirty = true;
 let _lastPhysicsTreesX = NaN;
 let _lastPhysicsTreesZ = NaN;
 const _dropSurfacesScratch: PhysicsCylinderObstacle[] = [];
+const _grassLogsScratch: LogCollider[] = [];
+const _grassStoolsScratch: Array<{ x: number; z: number; radius: number }> = [];
 const _dropSurfacesPool: PhysicsCylinderObstacle[] = [];
 let _dropSurfacesDirty = true;
 let _lastDropSurfX = NaN;
@@ -1131,6 +1133,7 @@ function applyOptions(opts: GameOptions, meta?: OptionsChangeMeta): void {
     userOptions.forest.farForestDistM,
   );
   world.vegetation.setUndergrowthDensityScale(userOptions.forest.undergrowthDensity);
+  world.livingGrass.setDensityScale(userOptions.forest.undergrowthDensity);
 
   // Graphics
   CONFIG.FOG_END_M = userOptions.graphics.viewDistanceM;
@@ -1347,6 +1350,7 @@ function unloadActiveWorld(): void {
   world.setBakedMap(null);
   world.bakedTrees.setSnowConfig(false, 1800, 0);
   world.vegetation.setSnowConfig(false, 1800);
+  world.livingGrass.setSnowConfig(false, 1800);
   sharedUniforms.uSnowEnabled.value = 0;
   sharedUniforms.uTropicalParadise.value = 0;
   sharedUniforms.uTropicalVolcanic.value = 0;
@@ -1483,6 +1487,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
     data.initialAtmosphere,
   );
   world.vegetation.setSnowConfig(snowCfg.enabled, snowCfg.baseSnowLineM);
+  world.livingGrass.setSnowConfig(snowCfg.enabled, snowCfg.baseSnowLineM);
   const eco = data.ecology;
   const hasEcoMask = !!(eco && eco.warpedBiomeMask.length === eco.size * eco.size);
   const gridN = data.gridSize;
@@ -1510,7 +1515,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
 
   world.vegetation.setWaterExclusion((wx, wz) => heightfieldWorld.getWaterSignedDistance(wx, wz), 5);
   world.vegetation.setChunkField('hf', -data.halfM, -data.halfM, data.sizeM, forestField);
-  world.vegetation.setGroundContext(mapSeed, (wx, wz, out) => {
+  const groundCtxProvider = (wx: number, wz: number, out: GroundContext): void => {
     const u = clamp((wx + data.halfM) / data.sizeM, 0, 1);
     const v = clamp((wz + data.halfM) / data.sizeM, 0, 1);
     const bx = clamp(Math.round(u * (gridN - 1)), 0, gridN - 1);
@@ -1608,7 +1613,13 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
     // World terrain & foliage stay green below the snowline regardless of real-world wall-clock date;
     // keep strict winter gating on snowy patches while letting snow-free forests grow autumn fungi/flora.
     out.season = rawSeason === 'winter' && out.snowCoverage <= 0.08 && out.snowDeep <= 0.05 ? 'autumn' : rawSeason;
-  });
+  };
+  world.vegetation.setGroundContext(mapSeed, groundCtxProvider);
+  world.livingGrass.setContextProviders(
+    mapSeed,
+    (wx, wz) => world.vegetation.sampleForestAt(wx, wz),
+    groundCtxProvider,
+  );
 
   const mapParadiseCw = lookupClimateWeights(data.params.lat, data.params.lon);
   const isParadiseMap =
@@ -1709,6 +1720,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
     userOptions.forest.farForestDistM,
   );
   world.vegetation.setUndergrowthDensityScale(userOptions.forest.undergrowthDensity);
+  world.livingGrass.setDensityScale(userOptions.forest.undergrowthDensity);
 
   // Restore saved player state when present, otherwise use safe spawn
   resetPlayerWaterState();
@@ -1776,6 +1788,7 @@ function startGeneratedMap(data: GeneratedMapData, meta: SavedMapMeta | null): v
   hotbar.syncSlots();
 
   world.bakedTrees.warmAround(player.x, player.z);
+  world.livingGrass.warmAround(player.x, player.z);
   outerLandscape.warmAround(player.x, player.z);
   // Loaded maps start clean; unsaved newly generated maps prompt before leaving
   savedSnapshot = meta ? captureSnapshot() : null;
@@ -2999,6 +3012,57 @@ function renderWorldFrame(dtSim: number): void {
     player.moveVz ?? 0,
   );
 
+  // Localized living grass interaction bend field: player feet, dynamic resting/moving logs,
+  // procedural fallen logs, placed stools, and campfires (zero per-blade CPU physics).
+  if (appScreen === 'game') {
+    world.livingGrass.beginInteractionFrame(dtSim, player.x, player.z, player.grounded);
+    const bendField = world.livingGrass.interactionField;
+    const dynBodies = physicalLogs.getDynamicBodies();
+    const fieldHalf = bendField.worldSizeM * 0.5 + 4.0;
+    for (let i = 0; i < dynBodies.length; i++) {
+      const body = dynBodies[i];
+      const ep = body._ep;
+      if (Math.abs(ep.cx - player.x) > fieldHalf || Math.abs(ep.cz - player.z) > fieldHalf) continue;
+      // Only press grass when log is resting on or skimming close to terrain surface
+      const gY = sampler.heightAt(ep.cx, ep.cz);
+      if (gY !== null && ep.cy - body.avgRadius > gY + 0.55) continue;
+      const spd = Math.hypot(body.vx, body.vz);
+      const strength = clamp(0.84 + Math.min(0.14, body.massKg * 0.0012), 0.84, 0.98);
+      const persist = spd > 0.25 ? 0.58 : 0.88;
+      bendField.stampCapsule(
+        ep.ax,
+        ep.az,
+        ep.bx,
+        ep.bz,
+        body.avgRadius,
+        body.vx,
+        body.vz,
+        strength,
+        persist,
+      );
+    }
+    _grassLogsScratch.length = 0;
+    world.collectNearbyLogs(player.x, player.z, 17, _grassLogsScratch);
+    for (let i = 0; i < _grassLogsScratch.length; i++) {
+      const lg = _grassLogsScratch[i];
+      bendField.stampCapsule(lg.ax, lg.az, lg.bx, lg.bz, lg.radius, 0, 0, 0.88, 0.85);
+    }
+    _grassStoolsScratch.length = 0;
+    placedLogStools.collectColliders(player.x, player.z, 17, _grassStoolsScratch, null);
+    for (let i = 0; i < _grassStoolsScratch.length; i++) {
+      const st = _grassStoolsScratch[i];
+      bendField.stampCircle(st.x, st.z, st.radius + 0.24, 0, 0, 0.90, 0.86, 1.0);
+    }
+    const gCampfires = placedCampfires.getRecords();
+    for (let i = 0; i < gCampfires.length; i++) {
+      const cf = gCampfires[i];
+      if (Math.abs(cf.x - player.x) <= fieldHalf && Math.abs(cf.z - player.z) <= fieldHalf) {
+        bendField.stampCircle(cf.x, cf.z, 0.82, 0, 0, 0.94, 0.92, 1.0);
+      }
+    }
+    world.livingGrass.commitInteractionFrame();
+  }
+
   // Advance chopping progress auto-hide & 3D falling trees / dropped logs / auto-pickup
   chopTracker.pruneStale(elapsed);
   const activeChop = chopTracker.getActiveProgress(elapsed);
@@ -3347,6 +3411,13 @@ function renderWorldFrame(dtSim: number): void {
       ? 1.0
       : 0.0;
   world.vegetation.setCloudShadowState(
+    sharedUniforms.uCloudShadowTex.value,
+    sharedUniforms.uCloudShadowOffset.value,
+    sharedUniforms.uCloudShadowScale.value,
+    sharedUniforms.uCloudCoverage.value,
+    sharedUniforms.uCloudShadowsOn.value,
+  );
+  world.livingGrass.setCloudShadowState(
     sharedUniforms.uCloudShadowTex.value,
     sharedUniforms.uCloudShadowOffset.value,
     sharedUniforms.uCloudShadowScale.value,

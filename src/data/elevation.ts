@@ -18,8 +18,8 @@ import type {
   RgbaImage,
 } from './types';
 
-/** Plausible terrestrial/bathymetric bounds used to flag corrupted DEM samples. */
-export const DEM_MIN_VALID_M = -500;
+/** Plausible terrestrial/bathymetric bounds used to flag corrupted DEM samples (Challenger Deep is ~-10984 m; nodata is -32768 m). */
+export const DEM_MIN_VALID_M = -11500;
 export const DEM_MAX_VALID_M = 9500;
 /** Shared tile-edge elevation jump (m) above which diagnostics report a seam anomaly. */
 export const DEM_MAX_SEAM_JUMP_M = 120;
