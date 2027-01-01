@@ -121,6 +121,7 @@ export class MapGeneratorScreen {
   private readonly saveMsgEl: HTMLElement;
 
   private readonly zoom: number;
+  private readonly demZoom: number;
   private readonly cb: MapGeneratorCallbacks;
   private preview: Preview3D | null = null;
   private editor2d: MapEditor2D | null = null;
@@ -174,8 +175,10 @@ export class MapGeneratorScreen {
     defaultLon: number,
     zoom: number,
     cb: MapGeneratorCallbacks,
+    demZoom = zoom,
   ) {
     this.zoom = zoom;
+    this.demZoom = demZoom;
     this.cb = cb;
     this.currentLat = defaultLat;
     this.currentLon = defaultLon;
@@ -1974,6 +1977,7 @@ export class MapGeneratorScreen {
           this.zoom,
           (frac, stage) => this.setProgress(true, frac * 0.45, stage),
           ctrl.signal,
+          { demZoom: this.demZoom },
         ),
         orchardsPromise,
         needlePromise,
@@ -2047,6 +2051,7 @@ export class MapGeneratorScreen {
             id,
             type: 'initArea',
             zoom: area.zoom,
+            demZoom: area.demZoom,
             coarseZoom: area.coarseZoom,
             coarseSpanM: area.coarseSpanM,
             params,

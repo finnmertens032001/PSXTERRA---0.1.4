@@ -5,7 +5,7 @@
 
 import { metersPerPixel, latLonToTileFloat, tileKey, tileToLatLon, type WorldOrigin } from '../core/geo';
 import { clamp, lerp } from '../core/math';
-import { sampleDemBilinear } from '../data/elevation';
+import { sampleDemContinuous } from '../data/elevation';
 import type { DemTile, RgbaImage } from '../data/types';
 import { HEIGHTFIELD_SPACING_M, type MapSliderParams } from './mapTypes';
 
@@ -32,7 +32,7 @@ export function createCenteredOrigin(lat: number, lon: number, zoom: number): Wo
   };
 }
 
-/** Sample a tile mosaic of DemTiles at a world (wx, wz) relative to a centered origin. */
+/** Sample a tile mosaic of DemTiles seamlessly across tile boundaries using pixel-center coordinates. */
 export function sampleDemMosaic(
   tiles: Map<string, DemTile>,
   origin: WorldOrigin,
@@ -48,7 +48,12 @@ export function sampleDemMosaic(
   const v = tyF - Math.floor(tyF);
   const tile = tiles.get(tileKey(origin.z, tx, ty));
   if (!tile) return 0;
-  return sampleDemBilinear(tile, u, v);
+  return sampleDemContinuous(tile, u, v, (dx, dy) => {
+    const ny = ty + dy;
+    if (ny < 0 || ny >= maxTiles) return undefined;
+    const nx = (((tx + dx) % maxTiles) + maxTiles) % maxTiles;
+    return tiles.get(tileKey(origin.z, nx, ny));
+  });
 }
 
 /** Sample a tile mosaic of RGBA imagery at a world (wx, wz) relative to a centered origin. */

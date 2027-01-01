@@ -62,6 +62,8 @@ export type MapWorkerRequest =
       id: number;
       type: 'initArea';
       zoom: number;
+      /** Independent DEM tile zoom (defaults to `zoom` when omitted). */
+      demZoom?: number;
       coarseZoom: number;
       coarseSpanM: number;
       params: MapGenerationParams;
@@ -331,11 +333,13 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
   const req = ev.data;
   try {
     if (req.type === 'initArea') {
-      const { id, zoom, coarseZoom, coarseSpanM, params, demTiles, coarseDemTiles, imageryTiles } = req;
+      const { id, zoom, demZoom, coarseZoom, coarseSpanM, params, demTiles, coarseDemTiles, imageryTiles } = req;
       setActiveNeedleleavedShare(params.needleleavedShare ?? null);
       const sizeM = params.mapSizeKm * 1000;
       const halfM = sizeM * 0.5;
       const origin = createCenteredOrigin(params.lat, params.lon, zoom);
+      const effectiveDemZoom = demZoom ?? zoom;
+      const demOrigin = effectiveDemZoom === zoom ? origin : createCenteredOrigin(params.lat, params.lon, effectiveDemZoom);
       const coarseOrigin = createCenteredOrigin(params.lat, params.lon, coarseZoom);
 
       const demMap = new Map<string, DemTile>();
@@ -356,7 +360,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
           ? Math.max(HEIGHTFIELD_SPACING_M, Math.ceil(sizeM / 1800))
           : HEIGHTFIELD_SPACING_M;
       ctx.postMessage({ id, type: 'progress', frac: 0.42, stage: `Resampling ${spacingM}m heightfield...` });
-      const resampled = resampleHeightfield(demMap, origin, sizeM, spacingM, (f) => {
+      const resampled = resampleHeightfield(demMap, demOrigin, sizeM, spacingM, (f) => {
         ctx.postMessage({ id, type: 'progress', frac: 0.42 + f * 0.28, stage: `Resampling ${spacingM}m heightfield...` });
       });
 

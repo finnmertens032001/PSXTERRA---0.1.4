@@ -2263,7 +2263,9 @@ export function buildRiversAndCarve(
 
   // 3-pass masked Laplacian smoothing on dry bank cells so slope breaks, bends, confluences,
   // and raised low banks blend seamlessly into surrounding terrain (while staying >= minBankClamp!).
+  // Attenuate smoothing smoothly on steep canyon/cliff walls (> ~32 deg) so narrow gorges are not rounded out.
   const smoothBuf = new Float32Array(total);
+  const inv2Spacing = 1 / Math.max(1e-4, 2 * spacingM);
   for (let pass = 0; pass < 3; pass++) {
     smoothBuf.set(heights);
     for (let z = 1; z < gridSize - 1; z++) {
@@ -2271,17 +2273,33 @@ export function buildRiversAndCarve(
       for (let x = 1; x < gridSize - 1; x++) {
         const idx = row + x;
         if (isWet[idx] || !drySmoothMask[idx]) continue;
-        let sum = heights[idx] * 1.5;
-        let wt = 1.5;
+        const hC = heights[idx];
         const nL = idx - 1;
         const nR = idx + 1;
         const nU = idx - gridSize;
         const nD = idx + gridSize;
-        if (!isWet[nL]) { sum += heights[nL]; wt += 1; }
-        if (!isWet[nR]) { sum += heights[nR]; wt += 1; }
-        if (!isWet[nU]) { sum += heights[nU]; wt += 1; }
-        if (!isWet[nD]) { sum += heights[nD]; wt += 1; }
-        let nextH = sum / wt;
+        const hL = heights[nL];
+        const hR = heights[nR];
+        const hU = heights[nU];
+        const hD = heights[nD];
+        let blend = 1.0;
+        if (minBankClamp[idx] <= hC - 0.1) {
+          const localSlope = Math.hypot(hR - hL, hD - hU) * inv2Spacing;
+          if (localSlope >= 0.90) {
+            blend = 0.0;
+          } else if (localSlope > 0.62) {
+            const t = (localSlope - 0.62) / (0.90 - 0.62);
+            blend = 1.0 - t * t * (3 - 2 * t);
+          }
+        }
+        if (blend <= 0.001) continue;
+        let sum = hC * 1.5;
+        let wt = 1.5;
+        if (!isWet[nL]) { sum += hL; wt += 1; }
+        if (!isWet[nR]) { sum += hR; wt += 1; }
+        if (!isWet[nU]) { sum += hU; wt += 1; }
+        if (!isWet[nD]) { sum += hD; wt += 1; }
+        let nextH = hC + (sum / wt - hC) * blend;
         if (minBankClamp[idx] > nextH) nextH = minBankClamp[idx];
         smoothBuf[idx] = nextH;
       }

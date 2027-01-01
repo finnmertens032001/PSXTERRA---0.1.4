@@ -21,7 +21,8 @@ export interface DayKeyframeConfig {
 export interface AppConfig {
   INTERNAL_W: number;                  // Low-res framebuffer width (px). Lower = faster fillrate.
   INTERNAL_H: number;                  // Low-res framebuffer height (px). Lower = faster fillrate.
-  CHUNK_ZOOM: number;                  // Web Mercator zoom for terrain chunks (~3.4 km at z=13).
+  CHUNK_ZOOM: number;                  // Web Mercator zoom for terrain chunks & imagery (~3.4 km at z=13).
+  DEM_ZOOM: number;                    // Web Mercator zoom for elevation DEM downloads (independent of imagery/chunks).
   DRAW_RADIUS_CHUNKS: number;          // Streaming radius in tiles. Quadratic vertex/fetch cost.
   LOD_NEAR_M: number;                  // High-LOD cutoff (m). Higher = more triangles.
   LOD_MID_M: number;                   // Medium-LOD cutoff (m). Higher = more triangles.
@@ -178,6 +179,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   INTERNAL_W: 640,
   INTERNAL_H: 360,
   CHUNK_ZOOM: 13,
+  DEM_ZOOM: 14,
   DRAW_RADIUS_CHUNKS: 1,
   LOD_NEAR_M: 2800,
   LOD_MID_M: 5800,

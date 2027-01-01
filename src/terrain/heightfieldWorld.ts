@@ -784,7 +784,7 @@ export class HeightfieldWorld {
         const hasWater = this.chunkContainsWater(data, minX, minZ, chunkSizeM);
         const initLod: 0 | 1 | 2 = 2;
         const key = `hf:${cx},${cz}`;
-        const built = this.buildChunkMesh(data, minX, minZ, chunkSizeM, LOD_SEGS[initLod]);
+        const built = this.buildChunkMesh(data, minX, minZ, chunkSizeM, LOD_SEGS[initLod], initLod);
         const mesh = new THREE.Mesh(built.geo, this.terrainMat);
         mesh.name = key;
         mesh.castShadow = true;
@@ -843,7 +843,10 @@ export class HeightfieldWorld {
     minZ: number,
     sizeM: number,
     seg: number,
+    lod: 0 | 1 | 2,
   ): { geo: THREE.BufferGeometry; triangles: number } {
+    const reliefErrorM = lod === 0 ? 1.0 : lod === 1 ? 1.6 : 2.5;
+    const reliefMinStepM = lod === 0 ? data.spacingM : data.spacingM * 2;
     const built = buildAdaptiveChunkGeometry({
       heights: data.heights,
       gridSize: data.gridSize,
@@ -856,6 +859,8 @@ export class HeightfieldWorld {
       waterTileMap: this.waterTileMap,
       fineStepM: data.spacingM,
       skirtDepthM: 12,
+      reliefErrorM,
+      reliefMinStepM,
     });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
@@ -2001,7 +2006,7 @@ export class HeightfieldWorld {
     if (!best) return;
 
     const seg = LOD_SEGS[best.targetLod];
-    const built = this.buildChunkMesh(this.map, best.minX, best.minZ, best.sizeM, seg);
+    const built = this.buildChunkMesh(this.map, best.minX, best.minZ, best.sizeM, seg, best.targetLod);
     best.mesh.geometry.dispose();
     best.mesh.geometry = built.geo;
     best.lod = best.targetLod;

@@ -1248,6 +1248,7 @@ const loadMapPanel = new LoadMapPanel(
     },
   },
   CONFIG.CHUNK_ZOOM,
+  CONFIG.DEM_ZOOM,
 );
 
 const regionSelector = new RegionSelectorScreen(
@@ -1278,6 +1279,7 @@ const mapGenerator = new MapGeneratorScreen(
       showScreen('region');
     },
   },
+  CONFIG.DEM_ZOOM,
 );
 
 function openPauseMenu(): void {

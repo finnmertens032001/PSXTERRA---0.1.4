@@ -41,6 +41,7 @@ export interface LoadMapPanelCallbacks {
 }
 
 const DEFAULT_REGEN_ZOOM = 13;
+const DEFAULT_REGEN_DEM_ZOOM = 14;
 
 export class LoadMapPanel {
   private readonly el: HTMLElement;
@@ -49,14 +50,21 @@ export class LoadMapPanel {
   private readonly fileInput: HTMLInputElement;
   private readonly cb: LoadMapPanelCallbacks;
   private readonly zoom: number;
+  private readonly demZoom: number;
   private confirmDeleteId: string | null = null;
   private readonly rowMenus: AqDropdownHandle[] = [];
   private busy = false;
   private open = false;
 
-  constructor(parent: HTMLElement, cb: LoadMapPanelCallbacks, zoom = DEFAULT_REGEN_ZOOM) {
+  constructor(
+    parent: HTMLElement,
+    cb: LoadMapPanelCallbacks,
+    zoom = DEFAULT_REGEN_ZOOM,
+    demZoom = DEFAULT_REGEN_DEM_ZOOM,
+  ) {
     this.cb = cb;
     this.zoom = zoom;
+    this.demZoom = demZoom;
 
     this.el = document.createElement('div');
     this.el.className =
@@ -156,6 +164,8 @@ export class LoadMapPanel {
       p.mapSizeKm,
       this.zoom,
       (_frac, stage) => onStatus(stage),
+      undefined,
+      { demZoom: this.demZoom },
     );
     if (downloaded.usedFallbackDem && downloaded.demTiles.length === 0) {
       throw new Error('Could not download elevation data for this map.');
@@ -198,6 +208,7 @@ export class LoadMapPanel {
           id: reqId++,
           type: 'initArea',
           zoom: downloaded.zoom,
+          demZoom: downloaded.demZoom,
           coarseZoom: downloaded.coarseZoom,
           coarseSpanM: downloaded.coarseSpanM,
           params: p,

@@ -34,6 +34,61 @@ export interface AdaptiveChunkOptions {
   fineStepM?: number;
   /** Vertical downward skirt depth at chunk edges (0 disables skirts). */
   skirtDepthM?: number;
+  /**
+   * Max allowed vertical deviation (m) between a coarse quad's bilinear corner plane
+   * and the underlying heightfield before subdividing to preserve cliffs/gorges/ridges.
+   * Defaults to 1.25 m. Set <= 0 to disable relief-based subdivision.
+   */
+  reliefErrorM?: number;
+  /** Minimum cell size (m) for dry relief-based subdivision (default = fineStepM). */
+  reliefMinStepM?: number;
+}
+
+/**
+ * Checks if a cell `[x0, x0+cellM] × [z0, z0+cellM]` deviates from the bilinear surface
+ * of its 4 corners by more than `errorThresholdM`, catching steep cliff walls, narrow
+ * gorges, sharp ridge crests, and ravines while keeping flat/gently sloped cells coarse.
+ */
+function cellExceedsReliefError(
+  heights: Float32Array,
+  gridSize: number,
+  worldSizeM: number,
+  x0: number,
+  z0: number,
+  cellM: number,
+  errorThresholdM: number,
+  sampleStepM: number,
+): boolean {
+  const x1 = x0 + cellM;
+  const z1 = z0 + cellM;
+  const h00 = sampleHeightfieldWorld(heights, gridSize, worldSizeM, x0, z0);
+  const h10 = sampleHeightfieldWorld(heights, gridSize, worldSizeM, x1, z0);
+  const h01 = sampleHeightfieldWorld(heights, gridSize, worldSizeM, x0, z1);
+  const h11 = sampleHeightfieldWorld(heights, gridSize, worldSizeM, x1, z1);
+
+  // Fast midpoint checks catch ridges, cliff breaks, and narrow valleys immediately
+  const hC = sampleHeightfieldWorld(heights, gridSize, worldSizeM, x0 + cellM * 0.5, z0 + cellM * 0.5);
+  const linC = 0.25 * (h00 + h10 + h01 + h11);
+  if (Math.abs(hC - linC) > errorThresholdM) return true;
+
+  const steps = Math.min(4, Math.max(2, Math.round(cellM / Math.max(2, sampleStepM))));
+  for (let iz = 0; iz <= steps; iz++) {
+    const v = iz / steps;
+    const wz = z0 + v * cellM;
+    const hL = h00 + (h01 - h00) * v;
+    const hR = h10 + (h11 - h10) * v;
+    for (let ix = 0; ix <= steps; ix++) {
+      // Skip the 4 corners (exact error 0) and exact center (already tested above)
+      if ((ix === 0 || ix === steps) && (iz === 0 || iz === steps)) continue;
+      if (steps % 2 === 0 && ix * 2 === steps && iz * 2 === steps) continue;
+      const u = ix / steps;
+      const wx = x0 + u * cellM;
+      const lin = hL + (hR - hL) * u;
+      const h = sampleHeightfieldWorld(heights, gridSize, worldSizeM, wx, wz);
+      if (Math.abs(h - lin) > errorThresholdM) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -86,9 +141,13 @@ export function buildAdaptiveChunkGeometry(opts: AdaptiveChunkOptions): Adaptive
   } = opts;
   const fineStepM = opts.fineStepM ?? 4;
   const skirtDepthM = opts.skirtDepthM ?? 12;
+  const reliefErrorM = opts.reliefErrorM ?? 1.25;
+  const reliefMinStepM = Math.max(fineStepM, opts.reliefMinStepM ?? fineStepM);
   const cellM = chunkSizeM / coarseSeg;
+  const hasWaterTiles = !!(waterTileMeta && waterTileMap && waterTileMap.size > 0);
+  const hasReliefRefine = reliefErrorM > 0;
   const rawSub =
-    waterTileMeta && waterTileMap && waterTileMap.size > 0
+    hasWaterTiles || hasReliefRefine
       ? Math.max(1, Math.round(cellM / fineStepM))
       : 1;
   // Snap subdivision factor to a power of two so quadtree splits hit exact integer coordinates
@@ -99,16 +158,29 @@ export function buildAdaptiveChunkGeometry(opts: AdaptiveChunkOptions): Adaptive
   const unitM = chunkSizeM / fineGridSeg;
   // Exact shoreline band around sdf = 0 (covers tucked iso edge WATER_EDGE_TUCK_M with safety pad)
   const marginM = WATER_EDGE_TUCK_M + Math.max(1.5, unitM * 0.45);
+  const reliefMinS = Math.max(1, Math.round(reliefMinStepM / unitM));
 
   const leaves: QuadLeaf[] = [];
   let detailedCellCount = 0;
-  const hasTiles = !!(waterTileMeta && waterTileMap && waterTileMap.size > 0 && sub > 1);
+  const hasTiles = hasWaterTiles && sub > 1;
+  const hasRelief = hasReliefRefine && sub > 1;
 
   const subdivide = (fx: number, fz: number, s: number) => {
-    if (s > 1 && hasTiles && waterTileMeta && waterTileMap) {
+    if (s > 1) {
       const x0 = minX + fx * unitM;
       const z0 = minZ + fz * unitM;
-      if (cellTouchesShoreline(x0, z0, s * unitM, marginM, waterTileMeta, waterTileMap)) {
+      const curCellM = s * unitM;
+      const needWaterSplit =
+        hasTiles &&
+        waterTileMeta &&
+        waterTileMap &&
+        cellTouchesShoreline(x0, z0, curCellM, marginM, waterTileMeta, waterTileMap);
+      const needReliefSplit =
+        !needWaterSplit &&
+        hasRelief &&
+        s > reliefMinS &&
+        cellExceedsReliefError(heights, gridSize, worldSizeM, x0, z0, curCellM, reliefErrorM, fineStepM);
+      if (needWaterSplit || needReliefSplit) {
         const h = s >> 1;
         subdivide(fx, fz, h);
         subdivide(fx + h, fz, h);
