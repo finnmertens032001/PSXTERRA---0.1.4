@@ -8,9 +8,11 @@
  */
 
 import * as THREE from 'three';
+import { tileKey } from '../core/geo';
 import { clamp } from '../core/math';
+import type { DemDiagnostics, DemTileSource } from '../data/types';
 import { buildAllImpostorBlocks, TREE_ROOT_SINK_M } from '../terrain/bakedTrees';
-import { sampleHeightfieldWorld } from '../terrain/heightfield';
+import { createCenteredOrigin, sampleHeightfieldWorld } from '../terrain/heightfield';
 import { buildLakesGeometry } from '../terrain/lakeGeometry';
 import { buildWaterMeshFromSdf } from '../terrain/waterMeshBuilder';
 import {
@@ -95,6 +97,10 @@ export class Preview3D {
     baseSnowLineM: 1800,
     seed: 0,
   };
+  private demDiagEnabled = false;
+  private demDiag: DemDiagnostics | null = null;
+  private demDiagZoom = 14;
+  private demDiagTileSources = new Map<string, DemTileSource>();
   private selEditIds = new Set<string>();
   private selAutoRiverIds = new Set<number>();
   private selAutoLakeIds = new Set<string>();
@@ -317,6 +323,34 @@ export class Preview3D {
     }
   }
 
+  /**
+   * Dev-only diagnostic tint highlighting DEM tile provenance directly on the 3D terrain mesh:
+   * green = normal DEM, amber = lower-zoom parent fallback, orange = neighbor-reconstructed,
+   * red = generated fallback or missing/invalid tile. Zero cost when disabled.
+   */
+  setDemDiagnosticsOverlay(
+    enabled: boolean,
+    diagnostics: DemDiagnostics | null,
+    demZoom: number,
+    lat: number,
+    lon: number,
+  ): void {
+    this.demDiagEnabled = enabled && diagnostics !== null;
+    this.demDiag = diagnostics;
+    this.demDiagZoom = demZoom;
+    this.biomeLat = lat;
+    this.biomeLon = lon;
+    this.demDiagTileSources.clear();
+    if (diagnostics) {
+      for (const t of diagnostics.tiles) {
+        this.demDiagTileSources.set(t.key, t.source);
+      }
+    }
+    if (this.lastPreviewData) {
+      this.applyTerrainColors(this.lastPreviewData);
+    }
+  }
+
   private applyTerrainColors(preview: MapPreviewData): void {
     if (!this.terrainMesh) return;
     const geo = this.terrainMesh.geometry;
@@ -348,6 +382,44 @@ export class Preview3D {
     const gSize = preview.gridSize;
     const half = preview.sizeM * 0.5;
     const cellM = preview.sizeM / Math.max(1, gSize - 1);
+
+    if (this.demDiagEnabled && this.demDiag) {
+      const origin = createCenteredOrigin(this.biomeLat, this.biomeLon, this.demDiagZoom);
+      const maxTiles = Math.pow(2, this.demDiagZoom);
+      for (let i = 0; i < total; i++) {
+        const ix = i % gSize;
+        const iz = (i / gSize) | 0;
+        const wx = -half + (ix / Math.max(1, gSize - 1)) * preview.sizeM;
+        const wz = -half + (iz / Math.max(1, gSize - 1)) * preview.sizeM;
+        const tx = (((Math.floor(origin.originTileX + wx / origin.tileSizeM)) % maxTiles) + maxTiles) % maxTiles;
+        const ty = clamp(Math.floor(origin.originTileY + wz / origin.tileSizeM), 0, maxTiles - 1);
+        const src = this.demDiagTileSources.get(tileKey(this.demDiagZoom, tx, ty));
+        const h = preview.heights[i];
+        let r = 218;
+        let g = 46;
+        let b = 46; // missing / invalid / fallback
+        if (!Number.isFinite(h)) {
+          r = 255; g = 0; b = 255; // non-finite magenta alert
+        } else if (src === 'network' || src === 'cache') {
+          r = 64; g = 152; b = 82;
+        } else if (src === 'parent') {
+          r = 228; g = 178; b = 52;
+        } else if (src === 'neighbor') {
+          r = 238; g = 112; b = 34;
+        }
+        // Subtle tile border gridline so individual DEM tiles stand out clearly
+        const fx = origin.originTileX + wx / origin.tileSizeM;
+        const fy = origin.originTileY + wz / origin.tileSizeM;
+        const edge = Math.min(fx - Math.floor(fx), 1 - (fx - Math.floor(fx)), fy - Math.floor(fy), 1 - (fy - Math.floor(fy)));
+        const gridDim = edge < 0.015 ? 0.52 : 1.0;
+        colArr[i * 3] = (r * gridDim) / 255;
+        colArr[i * 3 + 1] = (g * gridDim) / 255;
+        colArr[i * 3 + 2] = (b * gridDim) / 255;
+      }
+      colAttr.needsUpdate = true;
+      return;
+    }
+
     const weights = new Float32Array(FOREST_WEIGHT_COUNT);
     const snowOn = this.snowConfig.enabled;
     const snowLine = this.snowConfig.baseSnowLineM;

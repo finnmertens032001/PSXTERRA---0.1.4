@@ -15,6 +15,7 @@ import { BIOME_ROCK, BIOME_SAND, BIOME_WATER } from '../terrain/mapTypes';
 import type { FoliageTextureSet } from '../textures/foliage';
 import type { BlobCaster } from './blobShadows';
 import type { TorchRockCollider, TorchStumpCollider } from './torchPlacement';
+import { sampleMeadowVegetationDetails } from './meadowField';
 import {
   makeLogKey,
   makeSaplingKey,
@@ -3532,14 +3533,31 @@ export class VegetationSystem {
         const rSize = hash2D(hx, hz, 7523 + this.mapSeed);
         const yaw = hash2D(hx, hz, 7639 + this.mapSeed) * Math.PI * 2;
         const isGlade = sample?.forestType === FOREST_TYPE_SUNNY_GLADE;
+        const edgeProx = clamp(density / 0.24, 0, 1);
+        const moist = ctx.moisture ?? 0.52;
+        const farMeadow = sampleMeadowVegetationDetails(wx, wz, this.mapSeed, {
+          moisture: moist,
+          altRatio: ctx.altRatio ?? 0.25,
+          edgeProximity: edgeProx,
+        });
+        // Respect natural meadow soil gaps in the far ring so meadows stay organic across distance
+        if (!isGlade && rKeep > clamp(farMeadow.grassDensity * effDensity * 0.94, 0.08, 0.96)) continue;
+
         const isFlower =
           ctx.season !== 'winter' &&
           (ctx.snowCoverage ?? 0) <= 0.08 &&
-          (isGlade ? rKind > 0.56 : rKind > 0.88);
-        const isTall = !isFlower && rKind > 0.44;
+          (isGlade
+            ? rKind > 0.56
+            : farMeadow.flowerClusterFactor > 0.28 &&
+              rKind > 0.93 - farMeadow.flowerClusterFactor * 0.14);
+        const isTall =
+          !isFlower &&
+          (isGlade
+            ? rKind > 0.36
+            : farMeadow.tallGrassFactor > 0.24 && rKind > 0.56 - farMeadow.tallGrassFactor * 0.24);
 
         const widthM = isFlower ? 2.1 + rSize * 1.4 : isTall ? 2.6 + rSize * 1.7 : 2.8 + rSize * 1.9;
-        const heightM = isFlower ? 0.52 + rSize * 0.28 : isTall ? 0.72 + rSize * 0.42 : 0.54 + rSize * 0.32;
+        const heightM = isFlower ? 0.52 + rSize * 0.28 : isTall ? 0.72 + rSize * 0.44 : 0.52 + rSize * 0.32;
 
         _pos.set(wx, h - 0.10, wz);
         _euler.set(0, yaw, 0);
@@ -3547,20 +3565,31 @@ export class VegetationSystem {
         _scale.set(widthM, heightM, widthM);
         _m4.compose(_pos, _quat, _scale);
 
-        // Soft tint matching close-up turf/grass palette
+        // Soft tint matching close-up turf/grass palette (rich dark green swells & subtle dry yellow-olive ridges)
         const tn = hash2D(Math.round(wx * 0.5), Math.round(wz * 0.5), 9923);
         const baseB = 0.68 + tn * 0.16;
         const warmShift = isFlower ? 0.3 : 0;
         let r = baseB + warmShift * 0.08;
         let g = baseB;
         let bl = baseB - warmShift * 0.06;
+        if (!isFlower && farMeadow.richPatchFactor > 0.20) {
+          const rf = farMeadow.richPatchFactor * 0.14;
+          r *= 1.0 - rf * 0.7;
+          g *= 1.0 + rf * 0.25;
+          bl *= 1.0 - rf * 0.4;
+        }
+        if (!isFlower && farMeadow.dryPatchFactor > 0.24) {
+          const df = farMeadow.dryPatchFactor * 0.18;
+          r *= 1.0 + df * 0.75;
+          g *= 1.0 + df * 0.18;
+          bl *= 1.0 - df * 0.85;
+        }
         if (density > 0.10) {
           const s = clamp((density - 0.10) / 0.35, 0, 1);
           r *= lerp(1.0, 0.72, s);
           g *= lerp(1.0, 0.70, s);
           bl *= lerp(1.0, 0.66, s);
         }
-        const moist = ctx.moisture ?? 0.52;
         if (moist < 0.42) {
           const d = clamp((0.42 - moist) / 0.30, 0, 1);
           r *= lerp(1.0, 1.12, d);

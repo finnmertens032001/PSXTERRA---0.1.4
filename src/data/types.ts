@@ -10,6 +10,8 @@ export interface RgbaImage {
   data: Uint8ClampedArray;
 }
 
+export type DemTileSource = 'network' | 'cache' | 'parent' | 'neighbor' | 'fallback';
+
 export interface DemTile {
   key: TileKey;
   x: number;
@@ -19,6 +21,45 @@ export interface DemTile {
   height: number;
   heights: Float32Array;
   isFallback?: boolean;
+  source?: DemTileSource;
+  sourceZoom?: number;
+  invalidSampleCount?: number;
+}
+
+export interface DemTileDiagnostic {
+  key: TileKey;
+  z: number;
+  x: number;
+  y: number;
+  source: DemTileSource;
+  sourceZoom: number;
+  minElev: number;
+  maxElev: number;
+  invalidCount: number;
+}
+
+export interface DemSeamJump {
+  fromKey: TileKey;
+  toKey: TileKey;
+  axis: 'x' | 'y';
+  maxJumpM: number;
+  meanJumpM: number;
+}
+
+export interface DemDiagnostics {
+  requested: number;
+  downloaded: number;
+  cached: number;
+  parentFallback: number;
+  neighborReconstructed: number;
+  generatedFallback: number;
+  missing: number;
+  invalidSamples: number;
+  degraded: boolean;
+  minElev: number;
+  maxElev: number;
+  tiles: DemTileDiagnostic[];
+  seamJumps: DemSeamJump[];
 }
 
 export interface RoadFeature {

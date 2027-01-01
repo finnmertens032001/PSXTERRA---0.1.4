@@ -13,6 +13,7 @@
 import type { WorldOrigin } from '../core/geo';
 import { clamp, lerp } from '../core/math';
 import { fbm2D } from '../core/noise';
+import { sanitizeDemHeightsInPlace } from '../data/elevation';
 import type { DemTile } from '../data/types';
 import { sampleDemMosaic, sampleHeightfieldWorld, transformElevWithSliders } from './heightfield';
 import {
@@ -180,14 +181,24 @@ export function buildFlowAnalysis(
   const half = coarseSpanM * 0.5;
   const rawDem = new Float32Array(total);
 
+  let invalidCount = 0;
   for (let z = 0; z < n; z++) {
     const wz = -half + z * cellSizeM;
     const row = z * n;
     for (let x = 0; x < n; x++) {
       const wx = -half + x * cellSizeM;
-      rawDem[row + x] = sampleDemMosaic(coarseDemTiles, coarseOrigin, wx, wz);
+      const h = sampleDemMosaic(coarseDemTiles, coarseOrigin, wx, wz);
+      rawDem[row + x] = h;
+      if (!Number.isFinite(h)) invalidCount++;
     }
     if (onProgress && (z & 31) === 0) onProgress(0.35 * (z / n));
+  }
+  if (invalidCount > 0) {
+    // Only reached when coarse DEM has unrecoverable gaps or is completely empty
+    const remaining = sanitizeDemHeightsInPlace(rawDem, n, n);
+    if (remaining === total) {
+      rawDem.fill(0);
+    }
   }
 
   return buildFlowAnalysisFromGrid(rawDem, n, coarseSpanM, onProgress);

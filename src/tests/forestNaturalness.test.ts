@@ -113,6 +113,7 @@ describe('square forest & ground formation elimination', () => {
       lon: 11.5,
       treeLineM: 1900,
       outSize: 64,
+      meadowProfile: { opennessScale: 0 },
     });
 
     // The inner 90-degree corner at (34, 29) and outer corner at (18, 18) should be rounded

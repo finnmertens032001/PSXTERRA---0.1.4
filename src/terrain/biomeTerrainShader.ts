@@ -278,26 +278,41 @@ export function createBiomeTerrainMaterial(
           float windWave = gustA * 0.58 + gustB * 0.42;
           float windCrest = smoothstep(0.32, 0.86, windWave * 0.72 + nFine * 0.28);
 
-          // 4 natural muted earthy olive-sage meadow shades (no neon green boost)
-          vec3 deepEmerald = baseG * vec3(0.76, 0.78, 0.72);
-          vec3 midMeadow = baseG * vec3(0.92, 0.94, 0.86);
-          vec3 sunlitLime = baseG * vec3(1.02, 1.02, 0.88);
-          vec3 yellowLime = baseG * vec3(1.06, 1.04, 0.84);
+          // 5 natural muted earthy PS1 meadow shades built directly on the existing grass texture:
+          // darker rich hollows, dense mid green, sunlit olive-lime, dry yellow-straw swells, and low mixed vegetation
+          vec3 richDarkGreen = baseG * vec3(0.68, 0.74, 0.64);
+          vec3 deepEmerald = baseG * vec3(0.76, 0.80, 0.71);
+          vec3 midMeadow = baseG * vec3(0.92, 0.94, 0.85);
+          vec3 sunlitLime = baseG * vec3(1.01, 1.01, 0.86);
+          vec3 dryYellowStraw = baseG * vec3(1.07, 1.01, 0.76);
 
           vec3 col = mix(deepEmerald, midMeadow, smoothstep(0.16, 0.68, nMacro));
-          col = mix(col, sunlitLime, windCrest * 0.36);
-          // Warm yellow-green sunlit hill patches
-          float ygMask = smoothstep(0.60, 0.90, nMacro * 0.55 + nPatch * 0.45);
-          col = mix(col, yellowLime, ygMask * 0.38);
+          // Darker, richer low-vegetation swells in broader moisture pockets
+          float richPocket = smoothstep(0.56, 0.88, (1.0 - nMacro) * 0.58 + nPatch * 0.42);
+          col = mix(col, richDarkGreen, richPocket * 0.42);
+          col = mix(col, sunlitLime, windCrest * 0.34);
+          // Warm slightly yellowish / dry grass swells
+          float ygMask = smoothstep(0.58, 0.89, nMacro * 0.54 + nPatch * 0.46);
+          col = mix(col, dryYellowStraw, ygMask * 0.44);
+
+          // Subtle mixed low-vegetation & occasional exposed soil/loam patches (aligned with grass gap scale)
+          float nSoilGap = fbm2Terrain(rotWp * 0.052 + vec2(12.7, -5.9));
+          float soilPatch = smoothstep(0.32, 0.12, nSoilGap - ygMask * 0.06);
+          float dithMeadow = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(42.0, 96.0, camDist));
+          float soilMask = smoothstep(0.28, 0.78, soilPatch + dithMeadow * 0.45);
+          if (soilMask > 0.02) {
+            vec3 loamSoil = sampleMainGround(vec2(0.5, 0.0), rotWp * 0.108 + vec2(0.29, 0.61)) * vec3(0.88, 0.80, 0.64);
+            col = mix(col, loamSoil, soilMask * mix(0.28, 0.50, 1.0 - smoothstep(35.0, 120.0, camDist)));
+          }
 
           // Crisp retro grass-blade variation & clustered pixel wildflowers strictly up close
           float nearDetail = 1.0 - smoothstep(28.0, 78.0, camDist);
-          col *= 0.93 + nFine * 0.14;
+          col *= 0.92 + nFine * 0.15;
           if (nearDetail > 0.02) {
-            // Very sparse warm olive/dry-grass accent tufts (< ~6% of open meadow)
-            float accent = smoothstep(0.92, 0.99, nFine * 0.58 + nPatch * 0.42);
-            vec3 dryTuft = sampleMainGround(vec2(0.5, 0.0), rotWp * 0.11 + vec2(0.17, 0.43)) * vec3(0.94, 0.92, 0.72);
-            col = mix(col, dryTuft, accent * 0.28 * nearDetail);
+            // Subtle warm olive/dry-grass accent tufts & muted clover/low-veg dappling
+            float accent = smoothstep(0.84, 0.97, nFine * 0.56 + nPatch * 0.44);
+            vec3 dryTuft = sampleMainGround(vec2(0.5, 0.0), rotWp * 0.11 + vec2(0.17, 0.43)) * vec3(0.95, 0.91, 0.70);
+            col = mix(col, dryTuft, accent * 0.30 * nearDetail);
 
             // Jittered PS1 meadow flecks: crisp white daisy clusters (ref 3/4) & coral-red/pink blossoms (ref 2)
             float fleckFade = 1.0 - smoothstep(18.0, 54.0, camDist);
@@ -672,6 +687,14 @@ export function createBiomeTerrainMaterial(
           }
           float dithEco = (bayer4Floor(gl_FragCoord.xy) - 0.5) * 0.12 * (1.0 - smoothstep(45.0, 105.0, camDist));
           float ecoBreak = (sPatchB - 0.5) * 0.12;
+          // Soft meadow-to-forest edge band (grass -> darker mossy edge turf/low plants -> litter -> forest floor)
+          float edgeBandW = smoothstep(0.08, 0.34, ecoW + ecoBreak * 0.75 + dithEco * 0.5)
+            * (1.0 - smoothstep(0.46, 0.78, ecoW + ecoBreak * 0.5));
+          edgeBandW *= (1.0 - smoothstep(0.18, 0.72, max(warmDesert, warmPalm * 0.95)));
+          if (edgeBandW > 0.01) {
+            vec3 edgeTurf = mix(col * vec3(0.84, 0.90, 0.76), floorTex * vec3(0.92, 0.96, 0.84), 0.36);
+            col = mix(col, edgeTurf, edgeBandW * 0.58);
+          }
           float ecoBlend = clamp(smoothstep(0.42, 0.76, ecoW + ecoBreak + dithEco), 0.0, 1.0);
           // Suppress temperate green forest-moss carpet on hot desert dunes & palm oases
           ecoBlend *= (1.0 - smoothstep(0.18, 0.72, max(warmDesert, warmPalm * 0.95)));

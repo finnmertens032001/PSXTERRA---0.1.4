@@ -10,6 +10,7 @@
 import { CONFIG } from '../config';
 import { parseCoordinates } from '../core/geo';
 import { downloadSquareArea } from '../data/areaLoader';
+import type { DemDiagnostics } from '../data/types';
 import { searchPlaceNominatim, type PlaceSearchResult } from '../data/nominatim';
 import { fetchOrchardsForArea, rasterizeOrchardsToMask } from '../data/orchardFetcher';
 import { fetchSiteNeedleleavedShare } from '../data/siteForest';
@@ -112,6 +113,7 @@ export class MapGeneratorScreen {
   private readonly cloudPreviewChk: HTMLInputElement;
   private readonly recalcWeatherOverlayBtn: HTMLButtonElement;
   private readonly recalcWeatherPanelBtn: HTMLButtonElement;
+  private readonly demDiagBtn: HTMLButtonElement;
   private readonly weatherSummaryEl: HTMLElement;
   private readonly startBtn: HTMLButtonElement;
   private readonly saveBtn: HTMLButtonElement;
@@ -154,6 +156,9 @@ export class MapGeneratorScreen {
   private activeTool: MapEditorTool = 'select';
   private viewMode: MapViewMode = 'relief';
   private cloudPreviewEnabled = false;
+  private demDiagEnabled = false;
+  private lastDemDiagnostics: DemDiagnostics | null = null;
+  private lastDemZoomUsed = 14;
   private atmosphereSeed = (Date.now() ^ 0x5f3759df) >>> 0;
   private previewAtmosphere: AtmosphereState | null = null;
   private draftCount = 0;
@@ -484,9 +489,26 @@ export class MapGeneratorScreen {
       title: 'Roll a new random weather & cloud simulation calculation',
       onClick: () => this.recalculateAtmosphere(true, true),
     });
+    this.demDiagBtn = createAqButton('DEM', {
+      variant: 'silver',
+      size: 'xs',
+      title: 'Toggle DEM tile source overlay (green=DEM, amber=parent, orange=neighbor, red=fallback/missing)',
+      onClick: () => {
+        this.demDiagEnabled = !this.demDiagEnabled;
+        this.demDiagBtn.dataset.active = this.demDiagEnabled ? 'true' : 'false';
+        this.preview?.setDemDiagnosticsOverlay(
+          this.demDiagEnabled,
+          this.lastDemDiagnostics,
+          this.lastDemZoomUsed,
+          this.currentLat,
+          this.currentLon,
+        );
+      },
+    });
+    this.demDiagBtn.classList.add('hidden');
     this.cloudPreviewBtn.disabled = true;
     this.recalcWeatherOverlayBtn.disabled = true;
-    map3dOverlay.append(this.cloudPreviewBtn, this.recalcWeatherOverlayBtn);
+    map3dOverlay.append(this.cloudPreviewBtn, this.recalcWeatherOverlayBtn, this.demDiagBtn);
     view3dFrame.appendChild(map3dOverlay);
 
     previewWrap.append(editorFrame, view3dFrame);
@@ -2115,8 +2137,45 @@ export class MapGeneratorScreen {
       this.renderInspector();
       this.setProgress(false);
 
-      if (area.usedFallbackDem) {
-        this.setError('Some elevation tiles were unavailable; flat fallback data was used.');
+      const d = area.diagnostics;
+      const cd = area.coarseDiagnostics;
+      this.lastDemDiagnostics = d;
+      this.lastDemZoomUsed = area.demZoom;
+      this.demDiagEnabled = false;
+      this.demDiagBtn.dataset.active = 'false';
+      this.preview?.setDemDiagnosticsOverlay(false, d, area.demZoom, this.currentLat, this.currentLon);
+      const showDemBtn =
+        import.meta.env.DEV ||
+        d.degraded ||
+        cd.degraded ||
+        d.parentFallback > 0 ||
+        d.seamJumps.length > 0 ||
+        cd.seamJumps.length > 0;
+      this.demDiagBtn.classList.toggle('hidden', !showDemBtn);
+      if (d.missing > 0 || cd.missing > 0) {
+        this.setError(
+          `Elevation data missing (${d.missing} fine, ${cd.missing} basin tiles unavailable); map is degraded.`,
+        );
+      } else if (d.generatedFallback > 0 || cd.generatedFallback > 0) {
+        this.setError(
+          `Elevation downloads failed (${d.generatedFallback} fine, ${cd.generatedFallback} basin fallback tiles used); terrain accuracy is degraded.`,
+        );
+      } else if (d.neighborReconstructed > 0 || cd.neighborReconstructed > 0) {
+        this.setError(
+          `Some elevation tiles failed (${d.neighborReconstructed} fine, ${cd.neighborReconstructed} basin tiles reconstructed from neighboring terrain).`,
+        );
+      } else if (d.seamJumps.length > 0 || cd.seamJumps.length > 0) {
+        const worst = Math.max(
+          ...d.seamJumps.map((s) => s.maxJumpM),
+          ...cd.seamJumps.map((s) => s.maxJumpM),
+        );
+        this.setError(
+          `Detected elevation seam discontinuity (up to ${worst.toFixed(0)} m) across neighboring tiles.`,
+        );
+      } else if (d.parentFallback > 0) {
+        console.debug(
+          `[MapGenerator] Used ${d.parentFallback} lower-zoom parent DEM tile(s) at z${d.tiles.find((t) => t.source === 'parent')?.sourceZoom ?? 'parent'}.`,
+        );
       }
     } catch (err) {
       if (ctrl.signal.aborted) return;

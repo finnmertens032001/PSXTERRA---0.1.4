@@ -5,7 +5,12 @@
 
 import { metersPerPixel, latLonToTileFloat, tileKey, tileToLatLon, type WorldOrigin } from '../core/geo';
 import { clamp, lerp } from '../core/math';
-import { sampleDemContinuous } from '../data/elevation';
+import {
+  repairDemMosaic,
+  sampleDemBilinear,
+  sampleDemContinuous,
+  sanitizeDemHeightsInPlace,
+} from '../data/elevation';
 import type { DemTile, RgbaImage } from '../data/types';
 import { HEIGHTFIELD_SPACING_M, type MapSliderParams } from './mapTypes';
 
@@ -32,6 +37,51 @@ export function createCenteredOrigin(lat: number, lon: number, zoom: number): Wo
   };
 }
 
+/**
+ * Inverse-distance weighted boundary fallback when a tile is missing from the mosaic.
+ * Never returns 0 m silently — returns NaN only if zero valid tiles exist anywhere in `tiles`.
+ */
+function sampleNearestValidTileInMosaic(
+  tiles: Map<string, DemTile>,
+  z: number,
+  txF: number,
+  tyF: number,
+): number {
+  // Check if a lower-zoom parent tile exists inside the same map before extrapolating neighbors
+  for (let pz = z - 1; pz >= 0; pz--) {
+    const shift = z - pz;
+    const scale = 1 << shift;
+    const px = Math.floor(txF) >> shift;
+    const py = Math.floor(tyF) >> shift;
+    const parent = tiles.get(tileKey(pz, px, py));
+    if (parent) {
+      const pu = clamp(txF / scale - px, 0, 1);
+      const pv = clamp(tyF / scale - py, 0, 1);
+      const val = sampleDemContinuous(parent, pu, pv);
+      if (Number.isFinite(val)) return val;
+    }
+  }
+
+  let wSum = 0;
+  let hSum = 0;
+  for (const t of tiles.values()) {
+    if (t.z !== z) continue;
+    const cx = clamp(txF, t.x, t.x + 1);
+    const cy = clamp(tyF, t.y, t.y + 1);
+    const u = clamp(cx - t.x, 0, 1);
+    const v = clamp(cy - t.y, 0, 1);
+    const val = sampleDemBilinear(t, u, v);
+    if (!Number.isFinite(val)) continue;
+    const dx = txF - cx;
+    const dy = tyF - cy;
+    const d2 = dx * dx + dy * dy;
+    const wt = 1 / Math.max(1e-6, d2);
+    hSum += val * wt;
+    wSum += wt;
+  }
+  return wSum > 0 ? hSum / wSum : NaN;
+}
+
 /** Sample a tile mosaic of DemTiles seamlessly across tile boundaries using pixel-center coordinates. */
 export function sampleDemMosaic(
   tiles: Map<string, DemTile>,
@@ -47,13 +97,17 @@ export function sampleDemMosaic(
   const u = txF - Math.floor(txF);
   const v = tyF - Math.floor(tyF);
   const tile = tiles.get(tileKey(origin.z, tx, ty));
-  if (!tile) return 0;
-  return sampleDemContinuous(tile, u, v, (dx, dy) => {
+  if (!tile) {
+    return sampleNearestValidTileInMosaic(tiles, origin.z, txF, tyF);
+  }
+  const val = sampleDemContinuous(tile, u, v, (dx, dy) => {
     const ny = ty + dy;
     if (ny < 0 || ny >= maxTiles) return undefined;
     const nx = (((tx + dx) % maxTiles) + maxTiles) % maxTiles;
     return tiles.get(tileKey(origin.z, nx, ny));
   });
+  if (Number.isFinite(val)) return val;
+  return sampleNearestValidTileInMosaic(tiles, origin.z, txF, tyF);
 }
 
 /** Sample a tile mosaic of RGBA imagery at a world (wx, wz) relative to a centered origin. */
@@ -128,29 +182,68 @@ export function resampleHeightfield(
   sizeM: number,
   spacingM = HEIGHTFIELD_SPACING_M,
   onProgress?: (frac: number) => void,
-): { gridSize: number; heights: Float32Array; minElev: number; maxElev: number } {
+): { gridSize: number; heights: Float32Array; minElev: number; maxElev: number; degraded?: boolean } {
+  // Proactively fill any missing tiles inside the requested square using smooth neighbor reconstruction
+  // so adjacent samples across tile boundaries remain continuous without mutating caller's map unexpectedly.
+  const required = tilesCoveringSquare(origin.lat, origin.lon, sizeM, origin.z);
+  let workTiles = demTiles;
+  let hasMissing = false;
+  for (const tc of required) {
+    if (!demTiles.has(tileKey(tc.z, tc.x, tc.y))) {
+      hasMissing = true;
+      break;
+    }
+  }
+  let degraded = hasMissing;
+  if (hasMissing) {
+    workTiles = new Map(demTiles);
+    repairDemMosaic(workTiles, required, undefined, 64);
+  }
+
   const gridSize = Math.round(sizeM / spacingM) + 1;
   const heights = new Float32Array(gridSize * gridSize);
   const half = sizeM * 0.5;
   let minElev = Infinity;
   let maxElev = -Infinity;
+  let nanCount = 0;
 
   for (let iz = 0; iz < gridSize; iz++) {
     const wz = -half + (iz / (gridSize - 1)) * sizeM;
     const row = iz * gridSize;
     for (let ix = 0; ix < gridSize; ix++) {
       const wx = -half + (ix / (gridSize - 1)) * sizeM;
-      const h = sampleDemMosaic(demTiles, origin, wx, wz);
+      const h = sampleDemMosaic(workTiles, origin, wx, wz);
       heights[row + ix] = h;
-      if (h < minElev) minElev = h;
-      if (h > maxElev) maxElev = h;
+      if (Number.isFinite(h)) {
+        if (h < minElev) minElev = h;
+        if (h > maxElev) maxElev = h;
+      } else {
+        nanCount++;
+      }
     }
     if (onProgress && (iz & 63) === 0) onProgress(iz / gridSize);
   }
 
+  if (nanCount > 0) {
+    degraded = true;
+    const remaining = sanitizeDemHeightsInPlace(heights, gridSize, gridSize);
+    if (remaining === heights.length) {
+      heights.fill(0);
+    }
+    minElev = Infinity;
+    maxElev = -Infinity;
+    for (let i = 0; i < heights.length; i++) {
+      const h = heights[i];
+      if (Number.isFinite(h)) {
+        if (h < minElev) minElev = h;
+        if (h > maxElev) maxElev = h;
+      }
+    }
+  }
+
   if (!Number.isFinite(minElev)) minElev = 0;
   if (!Number.isFinite(maxElev)) maxElev = minElev + 1;
-  return { gridSize, heights, minElev, maxElev };
+  return { gridSize, heights, minElev, maxElev, degraded };
 }
 
 /** Transforms a single unscaled elevation using the exact same non-cumulative slider formula. */

@@ -13,6 +13,10 @@ import {
 import { estimateClimateWeights, lookupClimateWeights } from './climate';
 import { computeRegionalEcologyProfile } from './regionalEcology';
 import {
+  applyNaturalMeadowFieldToForest,
+  type MeadowEcologyProfile,
+} from './meadowField';
+import {
   computeOasisWeightFromWaterDist,
   OASIS_OUTER_MARGIN_MAX_M,
 } from './oasisBiome';
@@ -1397,6 +1401,8 @@ export function computeMapEcology(opts: {
   /** Optional rasterized OSM `landuse=orchard` mask (0=none, 1=olive, 2=orange). */
   orchardMask?: Uint8Array;
   orchardMaskSize?: number;
+  /** Optional profile override for the foundational natural meadow & open-field generator. */
+  meadowProfile?: Partial<MeadowEcologyProfile>;
 }): PreviewEcologyResult {
   const { heights, gridSize, sizeM, biomeMask, bankMask, bankWeight, activeWaterSurface, lat, treeLineM } = opts;
   const n = opts.outSize ?? Math.min(128, gridSize);
@@ -1753,6 +1759,79 @@ export function computeMapEcology(opts: {
     }
   }
 
+  // Smooth local valley/concavity field once so both natural meadow selection and forest ecology share it.
+  const valleyArr = smoothFloatGrid(rawValleyArr, n, 2);
+
+  // 3b. Foundational Natural Meadow & Open Field Generation:
+  //     Carve large, continuous, irregular organic meadows between dense forests upstream of
+  //     the signed edge distance transform so forest-edge tapers, young saplings, shrub skirts,
+  //     lone meadow trees, small copses, and species-matched litter all respond automatically.
+  applyNaturalMeadowFieldToForest({
+    size: n,
+    sizeM,
+    elevArr,
+    slopeArr,
+    valleyArr,
+    northArr,
+    wDist,
+    bankWArr,
+    isWaterArr,
+    protectedMask,
+    gladeMask,
+    warpedBiomeMask,
+    isForest,
+    biomeGrassCode: BIOME_GRASS,
+    biomeForestCode: BIOME_FOREST,
+    treeLineM,
+    scale,
+    seed,
+    pnwWeight: regionalProfile.weights.pacificNorthwest,
+    regionalDominantId: regionalProfile.dominantId,
+    profile: opts.meadowProfile,
+    warmAnyAt: (altRatio) => {
+      const cwM = estimateClimateWeights(lat, opts.lon ?? 0, altRatio);
+      const warmAny = clamp(
+        cwM.mediterranean +
+          cwM.savanna +
+          cwM.hotDesert +
+          cwM.tropicalRainforest +
+          cwM.tropicalParadise,
+        0,
+        1,
+      );
+      return {
+        warmAny,
+        mediterranean01: cwM.mediterranean,
+        savanna01: cwM.savanna,
+        desert01: cwM.hotDesert,
+        rainforest01: cwM.tropicalRainforest,
+        tropicalParadise01: cwM.tropicalParadise,
+      };
+    },
+    climateAt: (altRatio, northFacing, waterDistM, valley, slopeDeg, noise) => {
+      const cwM = estimateClimateWeights(lat, opts.lon ?? 0, altRatio);
+      const warmAny = clamp(
+        cwM.mediterranean +
+          cwM.savanna +
+          cwM.hotDesert +
+          cwM.tropicalRainforest +
+          cwM.tropicalParadise,
+        0,
+        1,
+      );
+      return estimateTemperatureAndMoisture({
+        absLat,
+        altRatio,
+        northFacing,
+        waterDistM,
+        valley,
+        slopeDeg,
+        noise,
+        regionalMoistureBias: warmAny < 0.25 ? regionalProfile.moistureBias * (1 - warmAny) : 0,
+      });
+    },
+  });
+
   // Signed distance transform (>0 inside forest, <0 outside in apron/meadow), then isotropic smoothing
   // to eliminate chamfer octagon/axis bias and turn borders into smooth organic contours.
   const rawSignedEdgeDistM = computeSignedForestEdgeDistanceM(isForest, n, cellM);
@@ -1772,7 +1851,6 @@ export function computeMapEcology(opts: {
   }
   const footSmoothPasses = Math.max(2, Math.min(8, Math.round(145 / Math.max(12, cellM))));
   const smoothMountainMask = smoothFloatGrid(rawMountainMask, n, footSmoothPasses);
-  const valleyArr = smoothFloatGrid(rawValleyArr, n, 2);
 
   const forestTypes = new Uint8Array(total);
   const edgeFactor = new Uint8Array(total);
@@ -2770,7 +2848,19 @@ export const BIOME_FLORA_TABLE: Readonly<Record<GroundBiomeZone, readonly Ground
     'sapling',
   ],
   riparian: ['reed', 'sedge', 'stone', 'tallGrass', 'broadGrass', 'grass', 'deadBranch', 'woodlandMoss'],
-  meadow: ['grass', 'tallGrass', 'dryTuft', 'wildflower', 'wildflowerCool', 'bush', 'stone', 'sapling'],
+  meadow: [
+    'grass',
+    'broadGrass',
+    'tallGrass',
+    'dryTuft',
+    'wildflower',
+    'wildflowerCool',
+    'fern',
+    'woodlandClover',
+    'bush',
+    'stone',
+    'sapling',
+  ],
   sunnyGlade: ['wildflower', 'wildflowerCool', 'grass', 'tallGrass', 'bush', 'stone'],
   mountainConiferGlade: ['grass', 'tallGrass', 'wildflower', 'bush', 'juniper', 'blueberry', 'sapling'],
   mediterranean: ['maquisBush', 'rosemary', 'dryTuft', 'grass', 'bush', 'stone', 'deadBranch', 'leafLitter', 'coniferLitter', 'barkDebris'],

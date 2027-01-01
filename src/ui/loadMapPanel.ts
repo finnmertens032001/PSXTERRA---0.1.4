@@ -167,7 +167,7 @@ export class LoadMapPanel {
       undefined,
       { demZoom: this.demZoom },
     );
-    if (downloaded.usedFallbackDem && downloaded.demTiles.length === 0) {
+    if (downloaded.demTiles.length === 0 || downloaded.diagnostics.missing === downloaded.diagnostics.requested) {
       throw new Error('Could not download elevation data for this map.');
     }
 

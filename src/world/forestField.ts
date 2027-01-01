@@ -14,6 +14,7 @@ import {
   classifySavannaGrass,
   pickSavannaPropKind,
 } from './savannaBiome';
+import { sampleMeadowVegetationDetails } from './meadowField';
 import { fbm2D, hash2D } from '../core/noise';
 import { sampleDemBilinear } from '../data/elevation';
 import { MASK_AGRICULTURAL, MASK_ARTIFICIAL } from '../data/naturalize';
@@ -2420,52 +2421,109 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
             continue;
           }
 
-          // 6. Open meadows & clearings (BIOME_GRASS / open soil): organic short grass, tall-grass patches,
-          //    clustered 1-2 colour muted flowers, dry tufts, occasional shrubs & mossy stones
-          const tallPatch = fbm2D(wx * 0.036, wz * 0.036, 2, patchSeed + 211);
-          const flCluster = fbm2D(wx * 0.044, wz * 0.044, 2, patchSeed + 419);
-          const flKind = fbm2D(wx * 0.018, wz * 0.018, 2, patchSeed + 613);
-          const meadowGap = fbm2D(wx * 0.055, wz * 0.055, 2, patchSeed + 1607);
-          const dryBias = clamp(
-            (0.50 - moisture) * 0.85 +
-              Math.max(0, altRatio - 0.55) * 0.65 +
-              Math.max(0, slopeDeg - 14) * 0.014 +
-              (isSoil ? 0.30 : 0),
-            0,
-            0.64,
-          );
-
-          // Smooth organic probability ramp instead of sharp square gap thresholds
-          const gapFeather = smoothstep(0.14, 0.54, meadowGap);
-          const meadowBase = isSoil ? 0.34 : 0.52 + gapFeather * 0.44;
-          const meadowProb = clamp(meadowBase * dScaleClamped, 0.0, 0.96);
+          // 6. Open meadows & clearings (BIOME_GRASS / open soil):
+          //    Grass stays clearly dominant with varied heights/widths, natural soil gaps,
+          //    occasional taller grass patches, irregular wildflower drifts, restrained bush
+          //    groups (stronger near forest edges), and rare moist edge ferns/clover.
+          //    Generous open grassy pockets remain clear for walking and camping.
+          const edgeProx = clamp(sample.density / 0.24, 0, 1);
+          const meadowInfo = sampleMeadowVegetationDetails(wx, wz, patchSeed, {
+            moisture,
+            altRatio,
+            slopeDeg,
+            edgeProximity: edgeProx,
+            isSoil,
+          });
+          const meadowProb = clamp(meadowInfo.grassDensity * dScaleClamped, 0.0, 0.96);
           if (groundRoll < meadowProb) {
-            if (flCluster > 0.60 && !isSoil && varT > 0.42 && varT < 0.86 && season !== 'winter' && snowCov <= 0.08) {
-              const useCool = flKind > 0.56 || (flKind > 0.48 && varU > 0.5);
-              pushGround(useCool ? 'wildflowerCool' : 'wildflower', 0.42 + varS * 0.28, 1.18 + varS * 0.66);
-            } else if (varT > 0.968) {
-              pushGround('stone', 0.28 + varS * 0.26, 0.62 + varS * 0.52);
-            } else if (varT > 0.925 && !isSoil) {
-              pushGround('bush', 0.82 + varS * 0.82, 1.25 + varS * 1.05);
-            } else if (varT < dryBias * 0.32 || (dryBias > 0.50 && varU > 0.72)) {
-              pushGround('dryTuft', 0.42 + varS * 0.34, 1.18 + varS * 0.66);
-            } else if (tallPatch > 0.50 && moisture >= 0.34 && varT > 0.24) {
-              pushGround('tallGrass', 0.62 + varS * 0.44, 1.44 + varS * 0.78);
+            const allowFlower =
+              meadowInfo.flowerClusterFactor > 0.14 &&
+              !isSoil &&
+              season !== 'winter' &&
+              snowCov <= 0.08 &&
+              varT > 0.82 - meadowInfo.flowerClusterFactor * 0.28;
+            const allowEdgeFern =
+              !isSoil &&
+              edgeProx > 0.38 &&
+              moisture >= 0.56 &&
+              season !== 'winter' &&
+              snowCov <= 0.08 &&
+              varT > 0.91 &&
+              varU > 0.42;
+            const allowEdgeClover =
+              !isSoil &&
+              edgeProx > 0.28 &&
+              moisture >= 0.50 &&
+              snowCov <= 0.08 &&
+              varT > 0.87 &&
+              varU <= 0.42;
+            const allowBush =
+              !isSoil &&
+              meadowInfo.bushGroupFactor > 0.28 &&
+              varT > 0.962 - meadowInfo.bushGroupFactor * 0.085;
+            const isTallRoll =
+              meadowInfo.tallGrassFactor > 0.18 &&
+              moisture >= 0.32 &&
+              varT > 0.62 - meadowInfo.tallGrassFactor * 0.34;
+
+            if (allowFlower) {
+              const useCool =
+                meadowInfo.flowerPaletteMix > 0.56 ||
+                (meadowInfo.flowerPaletteMix > 0.46 && varU > 0.5);
+              pushGround(
+                useCool ? 'wildflowerCool' : 'wildflower',
+                0.40 + varS * 0.28,
+                1.14 + varS * 0.64,
+              );
+            } else if (allowEdgeFern) {
+              pushGround('fern', 0.46 + varS * 0.36, 0.86 + varS * 0.56);
+            } else if (allowEdgeClover) {
+              pushGround('woodlandClover', 0.18 + varS * 0.12, 0.90 + varS * 0.58);
+            } else if (varT > 0.978 && meadowInfo.openSpaceFactor < 0.72) {
+              pushGround('stone', 0.28 + varS * 0.24, 0.62 + varS * 0.50);
+            } else if (allowBush) {
+              // Varied small, medium, and occasional larger bushes in organic groups
+              const bigRoll = varU > 0.82 && edgeProx > 0.32;
+              const bh = bigRoll ? 1.48 + varS * 0.88 : 0.72 + varS * 0.68;
+              const bw = bigRoll ? 1.85 + varS * 0.95 : 1.10 + varS * 0.85;
+              pushGround('bush', bh, bw);
+            } else if (
+              varT < meadowInfo.dryPatchFactor * 0.34 ||
+              (meadowInfo.dryPatchFactor > 0.58 && varU > 0.68)
+            ) {
+              pushGround('dryTuft', 0.40 + varS * 0.34, 1.16 + varS * 0.64);
+            } else if (isTallRoll) {
+              pushGround('tallGrass', 0.60 + varS * 0.48, 1.40 + varS * 0.78);
+            } else if (varU > 0.76 && !isSoil) {
+              pushGround('broadGrass', 0.42 + varS * 0.28, 1.32 + varS * 0.70);
             } else {
-              pushGround('grass', 0.40 + varS * 0.30, 1.32 + varS * 0.74);
+              pushGround('grass', 0.38 + varS * 0.32, 1.28 + varS * 0.76);
             }
 
-            // Organic polar-scattered satellite meadow tufts break up any underlying cell grid
+            // Organic polar-scattered satellite meadow tufts break up any cell grid and
+            // build lush continuous turf density while respecting soil gaps.
             const budgetFrac = out.length / Math.max(1, maxInstances);
-            if (!isSoil && snowCov <= 0.08 && slopeDeg < 30 && budgetFrac < 0.90 && (wDist === undefined || wDist >= 2.2)) {
-              const extraProb = gapFeather * 0.85;
-              const extraCount = budgetFrac > 0.72 || extraProb < 0.35 ? 0 : extraProb > 0.72 ? 2 : 1;
+            if (
+              !isSoil &&
+              snowCov <= 0.08 &&
+              slopeDeg < 28 &&
+              budgetFrac < 0.90 &&
+              (wDist === undefined || wDist >= 2.2)
+            ) {
+              const gapKeep = 1.0 - meadowInfo.soilGapFactor;
+              const extraProb = gapKeep * (0.78 + meadowInfo.richPatchFactor * 0.20);
+              const extraCount =
+                budgetFrac > 0.74 || extraProb < 0.32
+                  ? 0
+                  : extraProb > 0.66 && budgetFrac < 0.58
+                    ? 2
+                    : 1;
               const meadowShade = clamp(sample.density, 0, 1);
               for (let ei = 0; ei < extraCount; ei++) {
                 if (out.length >= maxInstances) break;
                 const exSeed = seedBase + 131 + ei * 37;
                 const rAngle = hash2D(hx, hz, exSeed) * Math.PI * 2;
-                const rDist = (0.32 + hash2D(hx, hz, exSeed + 5) * 1.28) * step;
+                const rDist = (0.30 + hash2D(hx, hz, exSeed + 5) * 1.28) * step;
                 const rOffX = Math.cos(rAngle) * rDist;
                 const rOffZ = Math.sin(rAngle) * rDist;
                 const rKind = hash2D(hx, hz, exSeed + 11);
@@ -2475,23 +2533,36 @@ export function generateCellInstances(params: GenerateCellParams): ForestInstanc
                 let eKind: GroundFloraKind;
                 let eH: number;
                 let eW: number;
-                if (flCluster > 0.62 && rKind > 0.80 && season !== 'winter') {
-                  eKind = flKind > 0.56 ? 'wildflowerCool' : 'wildflower';
-                  eH = 0.38 + rSize * 0.26;
-                  eW = 1.12 + rSize * 0.60;
-                } else if (tallPatch > 0.48 && rKind > 0.56 && moisture >= 0.34) {
+                if (
+                  meadowInfo.flowerClusterFactor > 0.34 &&
+                  rKind > 0.86 &&
+                  season !== 'winter'
+                ) {
+                  eKind = meadowInfo.flowerPaletteMix > 0.54 ? 'wildflowerCool' : 'wildflower';
+                  eH = 0.36 + rSize * 0.26;
+                  eW = 1.10 + rSize * 0.58;
+                } else if (
+                  meadowInfo.tallGrassFactor > 0.32 &&
+                  rKind > 0.60 &&
+                  moisture >= 0.32
+                ) {
                   eKind = 'tallGrass';
-                  eH = 0.54 + rSize * 0.38;
-                  eW = 1.42 + rSize * 0.74;
-                } else if (rKind > 0.22) {
+                  eH = 0.54 + rSize * 0.42;
+                  eW = 1.40 + rSize * 0.74;
+                } else if (rKind < meadowInfo.dryPatchFactor * 0.28) {
+                  eKind = 'dryTuft';
+                  eH = 0.38 + rSize * 0.26;
+                  eW = 1.16 + rSize * 0.62;
+                } else if (rKind > 0.24) {
                   eKind = 'grass';
-                  eH = 0.40 + rSize * 0.28;
-                  eW = 1.36 + rSize * 0.72;
+                  eH = 0.38 + rSize * 0.30;
+                  eW = 1.32 + rSize * 0.74;
                 } else {
                   eKind = 'broadGrass';
                   eH = 0.40 + rSize * 0.26;
-                  eW = 1.36 + rSize * 0.68;
+                  eW = 1.34 + rSize * 0.68;
                 }
+                if (!isFloraAllowedInZone(eKind, zone, { season, altRatio, snowCoverage: snowCov })) continue;
                 out.push({
                   wx: exX,
                   wz: exZ,
